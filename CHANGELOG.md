@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 `0.2.x` tracks svg3dx draft 0.2. The last number is the patch.
 
+## [Unreleased]
+
+### Fixed
+
+- `:root` literal seeding accepts scientific notation (`1e-3`, `-2.5E+1`) per draft §2.4
+
+### Changed
+
+- `:root` param seeding treats CSS Values L4 math function calls (`min(` / `sin(` / …) as non-direct, matching core
+
 ## [0.2.1] - 2026-11-27
 
 Patch on the draft 0.2 line. Depends on `svg3dx-ffi-wasm@^0.2.0`, now resolved to 0.2.0 in the lockfile.

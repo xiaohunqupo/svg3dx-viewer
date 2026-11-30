@@ -24,20 +24,75 @@ export function listParams(
   });
 }
 
+const NUM_LIT =
+  "[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?";
+
 function kindOf(v: string | number | boolean): ParamDesc["kind"] {
   if (typeof v === "boolean") return "boolean";
   if (typeof v === "number") return "number";
-  if (typeof v === "string" && /^-?\d+(\.\d+)?(\s+-?\d+(\.\d+)?){1,}$/.test(v.trim())) {
+  if (
+    typeof v === "string" &&
+    new RegExp(`^${NUM_LIT}(?:\\s+${NUM_LIT})+$`).test(v.trim())
+  ) {
     return "vector";
   }
   return "string";
+}
+
+/** CSS Values L4 math funcs + calc — keep in sync with svg3dx-core `MATH_FUNCS`. */
+const MATH_FUNCS = [
+  "calc",
+  "min",
+  "max",
+  "clamp",
+  "round",
+  "mod",
+  "rem",
+  "sin",
+  "cos",
+  "tan",
+  "asin",
+  "acos",
+  "atan2",
+  "atan",
+  "pow",
+  "sqrt",
+  "hypot",
+  "log",
+  "exp",
+  "abs",
+  "sign",
+] as const;
+
+function nameBoundaryAt(s: string, i: number): boolean {
+  if (i <= 0) return true;
+  const prev = s[i - 1]!;
+  if (/[a-z0-9_]/i.test(prev)) return false;
+  if (prev === "-") {
+    if (i >= 2) {
+      const before = s[i - 2]!;
+      if (/[a-z0-9_]/i.test(before) || before === "-") return false;
+    }
+    return true; // unary `-sin(`
+  }
+  return true;
 }
 
 function isDirectParamValue(raw: string): boolean {
   const s = raw.trim();
   if (!s) return false;
   const lower = s.toLowerCase();
-  return !lower.includes("var(") && !lower.includes("calc(");
+  const names = ["var", ...MATH_FUNCS];
+  for (const name of names) {
+    let from = 0;
+    while (from < lower.length) {
+      const i = lower.indexOf(name + "(", from);
+      if (i < 0) break;
+      if (nameBoundaryAt(lower, i)) return false;
+      from = i + 1;
+    }
+  }
+  return true;
 }
 
 /**
@@ -108,7 +163,8 @@ export function externalOverridesFromDisplay(
 function parseLiteral(raw: string): string | number | boolean {
   if (/^true$/i.test(raw)) return true;
   if (/^false$/i.test(raw)) return false;
-  if (/^-?\d+(\.\d+)?$/.test(raw)) return Number(raw);
+  // Spec §2.4: optional sign + scientific notation (e.g. `1e-3`, `-2.5E+1`).
+  if (/^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/.test(raw)) return Number(raw);
   return raw;
 }
 
