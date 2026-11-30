@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-11-30
+
+Depends on `svg3dx-ffi-wasm@^0.2.1`.
+
 ### Fixed
 
 - Boolean CSG no longer produces swiss-cheese meshes when hosts resolve `three-mesh-bvh@0.10+` (pin exact `0.9.18`; that peer is otherwise free to float on `>=0.6.6`)
@@ -17,9 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `:root` param seeding treats CSS Values L4 math function calls (`min(` / `sin(` / …) as non-direct, matching core
-- Sphere default tessellation is `32×32` (was `32×16`) so circumferential resolution matches cylinder radial segments
-
-
+- Sphere default mesh is `IcosahedronGeometry` detail 9 (near-uniform edges; similar triangle count to UV 32×32)
 
 ## [0.2.1] - 2026-11-27
 
@@ -39,5 +41,6 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.2]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.1.2...v0.2.0
