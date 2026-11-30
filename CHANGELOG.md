@@ -11,11 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Boolean CSG no longer produces swiss-cheese meshes when hosts resolve `three-mesh-bvh@0.10+` (pin exact `0.9.18`; that peer is otherwise free to float on `>=0.6.6`)
 - `:root` literal seeding accepts scientific notation (`1e-3`, `-2.5E+1`) per draft §2.4
 
 ### Changed
 
 - `:root` param seeding treats CSS Values L4 math function calls (`min(` / `sin(` / …) as non-direct, matching core
+- Sphere default tessellation is `32×32` (was `32×16`) so circumferential resolution matches cylinder radial segments
+
+
 
 ## [0.2.1] - 2026-11-27
 

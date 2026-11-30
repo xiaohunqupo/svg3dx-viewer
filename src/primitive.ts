@@ -260,7 +260,10 @@ export function buildPrimitive(
     }
     case "sphere": {
       const r = num(param(params, "radius"), 1);
-      geometry = new THREE.SphereGeometry(r, 32, 16);
+      // Icosahedron detail 9 ≈ UV 32×32 triangle count, but edges are
+      // near-uniform so the silhouette stays round from every angle.
+      // CSG (three-bvh-csg @ three-mesh-bvh 0.9.18) stays watertight.
+      geometry = new THREE.IcosahedronGeometry(r, 9);
       const center = vec3(param(params, "center"));
       geometry.translate(center.x, center.y, center.z);
       break;
