@@ -120,7 +120,7 @@ export interface CreateViewerOptions {
   /**
    * Show collapsible Params panel under the Model bar (default true).
    * Lists `:root` external params; edits re-evaluate the model.
-   * Hidden automatically for plain SVG (no `svg3d="true"`).
+   * Hidden automatically for plain SVG (no `urn:s3dx:draft:0.2` binding).
    */
   paramsBar?: boolean;
   /**
@@ -253,7 +253,7 @@ export class EmbedViewer {
   private reloadGeneration = 0;
   /** Serialize `fromResult` (async glTF hydrate) across overlapping reloads. */
   private fromResultQueue: Promise<void> = Promise.resolve();
-  /** True when the loaded document has no `svg3d="true"`. */
+  /** True when the loaded document is not an svg3dx document. */
   private plainSvg = false;
   private displayModes: DisplayModeState = { kernel: true, svg3dx: true };
   private uiPrefs: {
@@ -1178,7 +1178,7 @@ export class EmbedViewer {
     return this.lastResult;
   }
 
-  /** True when the last loaded document is plain SVG (no `svg3d="true"`). */
+  /** True when the last loaded document is plain SVG (no svg3dx namespace opt-in). */
   isPlainSvg(): boolean {
     return this.plainSvg;
   }

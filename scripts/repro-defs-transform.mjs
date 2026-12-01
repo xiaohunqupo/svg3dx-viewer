@@ -72,9 +72,9 @@ function buildScene(result) {
 }
 
 const samples = [
-  path.resolve(viewerRoot, "../svg3dx/samples/draft-0.1-box.svg3dx"),
-  path.resolve(viewerRoot, "../svg3dx/samples/draft-0.1-bool.svg3dx"),
-  path.resolve(viewerRoot, "../svg3dx/samples/draft-0.1-materials.svg3dx"),
+  path.resolve(viewerRoot, "../svg3dx/samples/draft-0.1/draft-0.1-box.svg3dx"),
+  path.resolve(viewerRoot, "../svg3dx/samples/draft-0.1/draft-0.1-bool.svg3dx"),
+  path.resolve(viewerRoot, "../svg3dx/samples/draft-0.1/draft-0.1-materials.svg3dx"),
 ];
 
 for (const sample of samples) {

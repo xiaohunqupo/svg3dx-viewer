@@ -41,6 +41,47 @@ function safeDecodeUri(s: string): string {
   }
 }
 
+/** Absolute / remote IRI (`https:`, `blob:`, `//…`, …). */
+function isAbsoluteOrRemoteIri(href: string): boolean {
+  if (href.startsWith("//")) return true;
+  const i = href.indexOf(":");
+  if (i <= 0) return false;
+  const scheme = href.slice(0, i);
+  return /^[a-z][a-z0-9+.-]*$/i.test(scheme);
+}
+
+/**
+ * Normalize a document-relative path. Returns `null` if `..` escapes the
+ * document directory (draft relative-path boundary).
+ */
+export function normalizeDocumentRelativeHref(href: string): string | null {
+  const path = href.replace(/\\/g, "/");
+  const parts: string[] = [];
+  for (const part of path.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (parts.length === 0) return null;
+      parts.pop();
+      continue;
+    }
+    parts.push(part);
+  }
+  return parts.join("/");
+}
+
+/**
+ * `true` when a relative `href` would leave the document directory
+ * (`../x`, `assets/../../x`, origin-absolute `/x`). Absolute / remote / `data:` → false.
+ */
+export function relativeHrefEscapesDocumentDir(href: string): boolean {
+  const trimmed = href.trim();
+  if (!trimmed || trimmed.startsWith("data:") || isAbsoluteOrRemoteIri(trimmed)) {
+    return false;
+  }
+  if (trimmed.startsWith("/")) return true;
+  return normalizeDocumentRelativeHref(trimmed) === null;
+}
+
 function lookupAssetUrl(
   ref: string,
   assetUrls?: GltfAssetUrlMap
@@ -80,6 +121,10 @@ export function resolveGltfUrl(
   if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(trimmed)) {
     return trimmed;
   }
+  // Draft boundary: do not resolve / fetch paths that escape the document dir.
+  if (relativeHrefEscapesDocumentDir(trimmed)) {
+    return "";
+  }
   const mapped = lookupAssetUrl(trimmed, assetUrls);
   if (mapped) return mapped;
 
@@ -95,7 +140,9 @@ export function resolveGltfUrl(
         ? window.location.href
         : "file:///";
   try {
-    return new URL(trimmed, base).href;
+    // Prefer normalized in-tree form (e.g. assets/../a.glb → a.glb).
+    const norm = normalizeDocumentRelativeHref(trimmed) ?? trimmed;
+    return new URL(norm, base).href;
   } catch {
     return trimmed;
   }
@@ -276,10 +323,18 @@ export async function hydrateGltfPlaceholders(
         );
         return;
       }
+      if (relativeHrefEscapesDocumentDir(href)) {
+        console.warn(
+          `[svg3dx-viewer] s3dx:gltf href '${href}' escapes the document directory (unsupported); skipped`
+        );
+        return;
+      }
       const url = resolveGltfUrl(href, documentBaseUrl, assetUrls);
       if (!url) {
         console.warn(
-          `[svg3dx-viewer] s3dx:gltf '${href}' not in document asset map (package mode); skipped`
+          documentBaseUrl === ""
+            ? `[svg3dx-viewer] s3dx:gltf '${href}' not in document asset map (package mode); skipped`
+            : `[svg3dx-viewer] s3dx:gltf '${href}' could not be resolved; skipped`
         );
         return;
       }

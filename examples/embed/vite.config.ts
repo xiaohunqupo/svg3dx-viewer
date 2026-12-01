@@ -21,10 +21,15 @@ export default defineConfig({
       name: "svg3dx-sample-api",
       configureServer(server) {
         server.middlewares.use("/api/sample", (_req, res) => {
-          const sample = path.join(svg3dxRoot, "samples", "draft-0.1-example.svg");
+          const sample = path.join(
+            svg3dxRoot,
+            "samples",
+            "draft-0.2",
+            "draft-0.2-example.svg3dx"
+          );
           if (!fs.existsSync(sample)) {
             res.statusCode = 404;
-            res.end(JSON.stringify({ error: `missing ${sample}` }));
+            res.end(JSON.stringify({ error: `missing sample under ${sample}` }));
             return;
           }
           res.setHeader("Content-Type", "image/svg+xml; charset=utf-8");

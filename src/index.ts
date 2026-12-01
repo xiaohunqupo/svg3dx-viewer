@@ -57,6 +57,8 @@ export {
   SVG3DX_GLTF_PENDING,
   SVG3DX_GLTF_INSTANCE,
   resolveGltfUrl,
+  relativeHrefEscapesDocumentDir,
+  normalizeDocumentRelativeHref,
   hydrateGltfPlaceholders,
   clearGltfCache,
 } from "./gltf.js";
