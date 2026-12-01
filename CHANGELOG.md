@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-01
+
+Depends on `svg3dx-ffi-wasm@^0.2.2`.
+
+### Added
+
+- Progressive document load: WASM session batching, `beginProgressiveBind` / `appendInstructions` / `finishProgressiveBind`, optional load-progress chrome (`showLoadProgress`), and host `onLoadPhase` hooks
+- Soft / progress-aware session revalidation options on embed reload (`soft`, `showProgress`) instead of `fromAnimation`
+
+### Fixed
+
+- After incremental `extraDefs`, defs-world clones restore so touched groups match `finishProgressiveBind` visibility
+- Animation binding prefers a visible object when several share a group id at the same depth (`findObjectsByGroupId`)
+
+### Changed
+
+- Draft 0.2 sample paths / namespace checks and relative asset path normalization
+
 ## [0.2.2] - 2026-11-30
 
 Depends on `svg3dx-ffi-wasm@^0.2.1`.
@@ -41,6 +59,7 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.3]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.1.2...v0.2.0
