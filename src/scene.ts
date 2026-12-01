@@ -350,6 +350,28 @@ export class Svg3dxViewer {
         this.root.add(obj);
       }
     }
+
+    // `removeRootByGroupId` also drops defs-world clones. Restore them for
+    // touched groups (incl. on-demand extraDefs) so Studio 定义集 picks stay
+    // visible after incremental setExtraDefs — matching finishProgressiveBind.
+    if (this.includeDefsWorld && model && model.uses.length > 0) {
+      for (const groupId of touchGroups) {
+        const src = groupsById.get(groupId);
+        if (!src) continue;
+        const obj = buildThreeObject(
+          src,
+          mode,
+          `defs:${groupId}`,
+          library,
+          this.buildHooks
+        );
+        if (!obj) continue;
+        obj.name = `defs-world:${groupId}`;
+        obj.visible = false;
+        obj.userData.defsWorld = groupId;
+        this.root.add(obj);
+      }
+    }
     return true;
   }
 
