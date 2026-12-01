@@ -70,7 +70,11 @@ export type {
   AnimationTiming,
   AnimateTransformType,
 } from "./animation/types.js";
-export { AnimationRuntime, findObjectByGroupId } from "./animation/runtime.js";
+export {
+  AnimationRuntime,
+  findObjectByGroupId,
+  findObjectsByGroupId,
+} from "./animation/runtime.js";
 export {
   animationProgress,
   calcModeWeight,

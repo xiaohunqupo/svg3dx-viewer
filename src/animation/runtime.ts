@@ -134,14 +134,17 @@ export class AnimationRuntime {
       if (desc.kind !== "transform") continue;
       const id = desc.parent_id;
       if (!id) continue;
-      const object = findObjectByGroupId(root, id);
-      if (!object) continue;
-      object.updateMatrix();
-      this.transformBindings.push({
-        desc,
-        object,
-        baseMatrix: object.matrix.clone(),
-      });
+      // Bind every clone (model use + defs-world). Studio may hide one view
+      // while showing the other; a single shallowest match leaves the visible
+      // copy static when locationChain root is defs-only.
+      for (const object of findObjectsByGroupId(root, id)) {
+        object.updateMatrix();
+        this.transformBindings.push({
+          desc,
+          object,
+          baseMatrix: object.matrix.clone(),
+        });
+      }
     }
   }
 
@@ -204,25 +207,59 @@ export class AnimationRuntime {
   }
 }
 
-/** Prefer shallowest object whose pick data groupId / nodeId matches. */
+/** Every object whose pick data groupId / nodeId / name matches. */
+export function findObjectsByGroupId(
+  root: THREE.Object3D,
+  groupId: string
+): THREE.Object3D[] {
+  const out: THREE.Object3D[] = [];
+  root.traverse((obj) => {
+    if (objectMatchesGroupId(obj, groupId)) out.push(obj);
+  });
+  return out;
+}
+
+/**
+ * Prefer shallowest object whose pick data groupId / nodeId matches.
+ * At equal depth, prefer a currently shown clone (model use vs defs-world).
+ */
 export function findObjectByGroupId(
   root: THREE.Object3D,
   groupId: string
 ): THREE.Object3D | null {
   let best: THREE.Object3D | null = null;
   let bestDepth = Infinity;
+  let bestShown = false;
   root.traverse((obj) => {
-    const data = getPickData(obj);
-    const nameMatch = obj.name === groupId;
-    const idMatch =
-      data?.groupId === groupId || data?.nodeId === groupId;
-    if (!nameMatch && !idMatch) return;
+    if (!objectMatchesGroupId(obj, groupId)) return;
     let depth = 0;
     for (let p = obj.parent; p; p = p.parent) depth += 1;
-    if (depth < bestDepth) {
+    const shown = isObjectShown(obj);
+    if (
+      depth < bestDepth ||
+      (depth === bestDepth && shown && !bestShown)
+    ) {
       bestDepth = depth;
+      bestShown = shown;
       best = obj;
     }
   });
   return best;
+}
+
+function objectMatchesGroupId(obj: THREE.Object3D, groupId: string): boolean {
+  const data = getPickData(obj);
+  return (
+    obj.name === groupId ||
+    data?.groupId === groupId ||
+    data?.nodeId === groupId
+  );
+}
+
+/** True when `obj` and every ancestor are visible. */
+function isObjectShown(obj: THREE.Object3D): boolean {
+  for (let p: THREE.Object3D | null = obj; p; p = p.parent) {
+    if (!p.visible) return false;
+  }
+  return true;
 }
