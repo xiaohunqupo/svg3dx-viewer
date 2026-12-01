@@ -907,7 +907,6 @@ export class EmbedViewer {
     this.animReloadQueued = true;
     void this.revalidateSession({
       fitCamera: false,
-      fromAnimation: true,
       kind: "params",
     }).finally(() => {
       this.animReloadQueued = false;
@@ -1011,7 +1010,8 @@ export class EmbedViewer {
     // Soft in-session edit: keep the animation clock (scrub / key-drag / pause).
     return this.reload({
       fitCamera: options.fitCamera === true,
-      fromAnimation: true,
+      soft: true,
+      showProgress: false,
     });
   }
 
@@ -1022,8 +1022,7 @@ export class EmbedViewer {
         ? externalOverridesFromDisplay(params, this.seedParams)
         : { ...params };
     if (!this.svgText) return null;
-    // Keep animation clock; only geometry / params change.
-    return this.revalidateSession({ fitCamera: false, fromAnimation: true });
+    return this.revalidateSession({ fitCamera: false });
   }
 
   /**
@@ -1048,7 +1047,7 @@ export class EmbedViewer {
     this.syncLiveParamDisplay();
     if (!this.svgText) return null;
     // Preserve scrub time; stay paused after pin.
-    return this.revalidateSession({ fitCamera: false, fromAnimation: true });
+    return this.revalidateSession({ fitCamera: false });
   }
 
   /** Drop an explicit external pin so animation / DOM can drive the key again. */
@@ -1058,7 +1057,7 @@ export class EmbedViewer {
     delete next[name];
     this.params = next;
     if (!this.svgText) return null;
-    return this.revalidateSession({ fitCamera: false, fromAnimation: true });
+    return this.revalidateSession({ fitCamera: false });
   }
 
   getParams(): ParamMap {
@@ -1290,6 +1289,10 @@ export class EmbedViewer {
     this.paint();
   }
 
+  /**
+   * Top progress line. Call only from operations that opted into
+   * `showProgress` (document load) — never infer from refresh cause.
+   */
   private setLoadProgress(
     value: number | "indeterminate" | null,
     phase?: LoadPhase
@@ -1330,16 +1333,26 @@ export class EmbedViewer {
   private async bindUpdateResult(
     update: UpdateResult,
     gen: number,
-    options: { fitCamera?: boolean; fromAnimation?: boolean; incremental?: boolean }
+    options: {
+      fitCamera?: boolean;
+      /** Soft update: keep animation clock, skip chrome rebind. */
+      soft?: boolean;
+      showProgress?: boolean;
+      incremental?: boolean;
+    }
   ): Promise<EvaluationResult> {
     const result = update.result;
-    if (gen !== this.reloadGeneration) return this.lastResult ?? result;
+    if (gen !== this.reloadGeneration) {
+      this.setLoadProgress(null);
+      return this.lastResult ?? result;
+    }
     this.lastResult = result;
     if (result.warnings.length) this.onWarnings?.(result.warnings);
+    const showProgress = options.showProgress === true;
 
     const bind = this.fromResultQueue.then(async () => {
       if (gen !== this.reloadGeneration) return;
-      this.setLoadProgress(0.9, "building");
+      if (showProgress) this.setLoadProgress(0.9, "building");
       let applied = false;
       if (options.incremental) {
         applied = this.viewer.applyUpdateChanges(
@@ -1372,11 +1385,12 @@ export class EmbedViewer {
           this.documentAssetUrls
         );
       }
-      this.setLoadProgress(1, "assets");
+      if (showProgress) this.setLoadProgress(1, "assets");
     });
     this.fromResultQueue = bind.catch(() => {});
     await bind;
     if (gen !== this.reloadGeneration) {
+      // Soft successors never drive the bar — always dismiss leftovers.
       this.setLoadProgress(null);
       return this.lastResult ?? result;
     }
@@ -1386,16 +1400,22 @@ export class EmbedViewer {
   private async finalizeReload(
     result: EvaluationResult,
     gen: number,
-    options: { fitCamera?: boolean; fromAnimation?: boolean }
+    options: {
+      fitCamera?: boolean;
+      soft?: boolean;
+      showProgress?: boolean;
+    }
   ): Promise<EvaluationResult> {
+    const showProgress = options.showProgress === true;
+    const soft = options.soft === true;
     if (gen !== this.reloadGeneration) {
       this.setLoadProgress(null);
       return this.lastResult ?? result;
     }
-    this.syncAnimationsAfterBind(result, !options.fromAnimation);
+    this.syncAnimationsAfterBind(result, !soft);
     this.syncWorldHelpersSize();
     this.syncKernelHost();
-    if (!options.fromAnimation) {
+    if (!soft) {
       this.syncChromeForDocument(result);
     }
     if (options.fitCamera !== false) {
@@ -1433,33 +1453,44 @@ export class EmbedViewer {
       this.progressiveCamTrack = false;
     }
     this.onResult?.(result);
-    this.setLoadProgress(1, "done");
     this.invalidate();
+    if (!showProgress) {
+      // Soft update must still clear a bar left by a superseded document load.
+      this.setLoadProgress(null);
+      return result;
+    }
+    this.setLoadProgress(1, "done");
     // Hide after a paint so the bar can reach 100%.
     await nextFrame();
-    if (gen === this.reloadGeneration) this.setLoadProgress(null);
+    // Always dismiss: an animation soft-reload may have bumped generation
+    // during the frame wait and would otherwise leave the bar stuck visible.
+    this.setLoadProgress(null);
     return result;
   }
 
   /**
    * Re-evaluate via session without re-parsing XML (params / model / extras).
    * Falls back to full progressive `reload` when no session is available.
+   * Soft + no progress by default — in-session updates, not document loads.
    */
   private async revalidateSession(
     options: {
       fitCamera?: boolean;
-      fromAnimation?: boolean;
+      soft?: boolean;
+      showProgress?: boolean;
       kind?: "params" | "model" | "extraDefs" | "retainInactive";
     } = {}
   ): Promise<EvaluationResult> {
     if (this.plainSvg || !this.svgText) {
       return this.lastResult ?? emptyEvaluationResult();
     }
+    const showProgress = options.showProgress === true;
+    const soft = options.soft !== false;
     if (!this.session || this.session.svgText !== this.svgText) {
-      return this.reload(options);
+      return this.reload({ ...options, soft, showProgress });
     }
     const gen = ++this.reloadGeneration;
-    this.setLoadProgress("indeterminate", "evaluating");
+    if (showProgress) this.setLoadProgress("indeterminate", "evaluating");
     try {
       const kind = options.kind ?? "params";
       let update: UpdateResult;
@@ -1478,30 +1509,39 @@ export class EmbedViewer {
       }
       return await this.bindUpdateResult(update, gen, {
         ...options,
+        soft,
+        showProgress,
         incremental: true,
       });
     } catch (err) {
       console.warn("[svg3dx-viewer] session revalidate failed; reopening", err);
       this.disposeSession();
-      return this.reload(options);
+      return this.reload({ ...options, soft, showProgress });
     }
   }
 
+  /** Full document load / re-parse. Progress UI on by default; not soft. */
   private async reload(
-    options: { fitCamera?: boolean; fromAnimation?: boolean } = {}
+    options: {
+      fitCamera?: boolean;
+      soft?: boolean;
+      showProgress?: boolean;
+    } = {}
   ): Promise<EvaluationResult> {
     const gen = ++this.reloadGeneration;
+    const showProgress = options.showProgress !== false;
+    const soft = options.soft === true;
     this.plainSvg = !isSvg3dxDocument(this.svgText);
     this.applyDisplayLayout();
-    this.setLoadProgress(0.02, "parsing");
 
     if (this.plainSvg) {
       this.disposeSession();
       const result = emptyEvaluationResult();
       this.lastResult = result;
+      if (showProgress) this.setLoadProgress(0.2, "parsing");
       const bind = this.fromResultQueue.then(async () => {
         if (gen !== this.reloadGeneration) return;
-        this.setLoadProgress(0.5, "building");
+        if (showProgress) this.setLoadProgress(0.5, "building");
         await this.viewer.fromResult(
           result,
           this.mode,
@@ -1512,11 +1552,11 @@ export class EmbedViewer {
       });
       this.fromResultQueue = bind.catch(() => {});
       await bind;
-      return this.finalizeReload(result, gen, options);
+      return this.finalizeReload(result, gen, { ...options, soft, showProgress });
     }
 
     const evalParams = this.evalParams();
-    this.setLoadProgress(0.05, "parsing");
+    if (showProgress) this.setLoadProgress(0.05, "parsing");
     try {
       this.disposeSession();
       this.session = await DocumentEvalSession.beginOpenProgressive(
@@ -1538,7 +1578,7 @@ export class EmbedViewer {
       const materials = this.session.progressiveMaterials();
       const earlyWarnings = this.session.progressiveWarnings();
       const totalHint = this.session.progressiveTotalHint() ?? 0;
-      this.setLoadProgress(0.08, "evaluating");
+      if (showProgress) this.setLoadProgress(0.08, "evaluating");
       if (earlyWarnings.length) this.onWarnings?.(earlyWarnings);
 
       const wantFit = options.fitCamera !== false;
@@ -1571,7 +1611,9 @@ export class EmbedViewer {
             this.viewer.appendInstructions(batch.instructions);
             const denom = (batch.total_hint ?? totalHint) || 1;
             const evalFrac = Math.min(1, (batch.index + 1) / denom);
-            this.setLoadProgress(0.08 + evalFrac * 0.62, "evaluating");
+            if (showProgress) {
+              this.setLoadProgress(0.08 + evalFrac * 0.62, "evaluating");
+            }
             if (wantFit) this.trackProgressiveCamera();
             this.invalidate();
             await nextFrame();
@@ -1580,7 +1622,7 @@ export class EmbedViewer {
         }
 
         if (gen !== this.reloadGeneration || !this.session) return;
-        this.setLoadProgress(0.75, "building");
+        if (showProgress) this.setLoadProgress(0.75, "building");
         const update = this.session.finishProgressive();
         this.lastResult = update.result;
         if (update.result.warnings.length) {
@@ -1600,7 +1642,7 @@ export class EmbedViewer {
             durationMs: 280,
           });
         }
-        this.setLoadProgress(0.95, "assets");
+        if (showProgress) this.setLoadProgress(0.95, "assets");
       });
       this.fromResultQueue = bind.catch(() => {});
       await bind;
@@ -1609,7 +1651,7 @@ export class EmbedViewer {
         return this.lastResult ?? emptyEvaluationResult();
       }
       const result = this.lastResult ?? emptyEvaluationResult();
-      return this.finalizeReload(result, gen, options);
+      return this.finalizeReload(result, gen, { ...options, soft, showProgress });
     } catch (err) {
       this.disposeSession();
       this.setLoadProgress(null);
