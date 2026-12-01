@@ -1,8 +1,14 @@
 export type {
+  ChangeFields,
+  EvalBatch,
+  EvalPhase,
   EvaluationResult,
   GeometryInstruction,
   MaterialDesc,
   ModelDesc,
+  NodeChange,
+  NodeChangeKind,
+  UpdateResult,
   Value,
 } from "./types.js";
 export {
@@ -17,17 +23,17 @@ export {
 export type { MaterialLibrary, ResolvedAppearance } from "./materials.js";
 export type { ParamMap, ParseSvgOptions } from "./wasm.js";
 export type { ParamDesc } from "./params.js";
-export type { CreateViewerOptions } from "./createViewer.js";
+export type { CreateViewerOptions, LoadPhase } from "./createViewer.js";
 export type { Svg3dxPickData } from "./pick.js";
 export type { DisplayModeState } from "./DisplayModeBar.js";
 export type {
   AntialiasLevel,
   ViewerUiState,
 } from "./SettingsBar.js";
-export type { FitCameraOptions, SceneBuildHooks } from "./scene.js";
+export type { FitCameraOptions, FitPose, SceneBuildHooks } from "./scene.js";
 export type { ViewerLocale, ChromeStrings } from "./chromeLocale.js";
 
-export { initWasm, parseSvg } from "./wasm.js";
+export { initWasm, parseSvg, DocumentEvalSession } from "./wasm.js";
 export {
   extractStyleParams,
   externalOverridesFromDisplay,

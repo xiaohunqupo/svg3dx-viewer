@@ -86,6 +86,40 @@ const CSS = `
   height: auto;
   flex: 0 0 auto;
 }
+
+.svg3dx-load-progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 100;
+  pointer-events: none;
+  opacity: 0;
+  overflow: hidden;
+  background: var(--svg3dx-progress-track, rgba(15, 23, 42, 0.12));
+  transition: opacity 100ms ease;
+}
+.svg3dx-load-progress--visible {
+  opacity: 1;
+}
+.svg3dx-load-progress__fill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
+  background: var(--svg3dx-progress-fill, var(--td-brand-color, #0052d9));
+  transition: transform 90ms linear;
+}
+.svg3dx-load-progress--indeterminate .svg3dx-load-progress__fill {
+  width: 35%;
+  transform: none;
+  animation: svg3dx-load-progress-slide 0.85s ease-in-out infinite;
+}
+@keyframes svg3dx-load-progress-slide {
+  0% { transform: translateX(-120%); }
+  100% { transform: translateX(320%); }
+}
 `;
 
 /** Inject / refresh chrome CSS; safe to call from multiple widgets. */

@@ -13,6 +13,43 @@ export interface EvaluationResult {
   animations?: import("./animation/types.js").AnimationDesc[];
 }
 
+/** Mirrors svg3dx-core `EvalPhase`. */
+export type EvalPhase = "evaluating" | "done";
+
+/** One progressive evaluation batch from core. */
+export interface EvalBatch {
+  instructions: GeometryInstruction[];
+  group_id: string | null;
+  index: number;
+  total_hint: number | null;
+  phase: EvalPhase;
+}
+
+export type NodeChangeKind = "added" | "removed" | "updated";
+
+export interface ChangeFields {
+  params: boolean;
+  transform: boolean;
+  styles: boolean;
+  structure: boolean;
+}
+
+export interface NodeChange {
+  node_id: string;
+  kind: NodeChangeKind;
+  instruction: GeometryInstruction | null;
+  fields: ChangeFields;
+}
+
+/** Mirrors svg3dx-core `UpdateResult` (session diffs). */
+export interface UpdateResult {
+  revision: number;
+  result: EvaluationResult;
+  changes: NodeChange[];
+  changed_params: string[];
+  params: Record<string, Value>;
+}
+
 export interface MaterialDesc {
   id: string;
   /** RGBA sRGB, typically ∈ [0,1]. */

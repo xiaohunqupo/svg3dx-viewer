@@ -1,6 +1,45 @@
-import type { EvaluationResult } from "./types.js";
+import type {
+  EvalBatch,
+  EvaluationResult,
+  UpdateResult,
+} from "./types.js";
 
 export type ParamMap = Record<string, string | number | boolean>;
+
+type WasmSession = {
+  free(): void;
+  beginReloadProgressive(input: string): void;
+  nextBatch(): unknown;
+  finishProgressive(): unknown;
+  progressiveModels(): unknown;
+  progressiveMaterials(): unknown;
+  progressiveWarnings(): unknown;
+  progressiveTotalHint(): number | undefined;
+  setParams(params_json: string): unknown;
+  patchParams(params_json: string): unknown;
+  setModel(model?: string | null): unknown;
+  setExtraDefs(extra_defs_json: string): unknown;
+  setRetainInactive(retain: boolean): unknown;
+  reload(input: string): unknown;
+  revision(): bigint | number;
+  lastUpdate(): unknown;
+};
+
+type WasmSessionCtor = {
+  new (input: string): WasmSession;
+  openWith(
+    input: string,
+    params_json: string,
+    model?: string | null
+  ): WasmSession;
+  beginOpenProgressive(
+    input: string,
+    params_json: string,
+    model?: string | null,
+    retain_inactive?: boolean | null,
+    extra_defs_json?: string | null
+  ): WasmSession;
+};
 
 type WasmPkg = {
   parse_svg3dx: (input: string) => unknown;
@@ -11,6 +50,7 @@ type WasmPkg = {
     retain_inactive?: boolean | null,
     extra_defs_json?: string | null
   ) => unknown;
+  Svg3dxSession: WasmSessionCtor;
   default?: unknown;
 };
 
@@ -61,9 +101,22 @@ function normalizeResult(raw: unknown): EvaluationResult {
   return reviveMaps(raw) as EvaluationResult;
 }
 
+function normalizeUpdate(raw: unknown): UpdateResult {
+  const u = reviveMaps(raw) as UpdateResult;
+  // bigint revision from WASM → number for hosts
+  if (typeof (u as { revision?: unknown }).revision === "bigint") {
+    u.revision = Number(u.revision);
+  }
+  return u;
+}
+
+function normalizeBatch(raw: unknown): EvalBatch {
+  return reviveMaps(raw) as EvalBatch;
+}
+
 async function defaultPkgImport(): Promise<WasmPkg> {
   // Resolved via bundler alias → ../svg3dx-core/pkg (see examples/embed/vite.config.ts)
-  return import("svg3dx-ffi-wasm") as Promise<WasmPkg>;
+  return import("svg3dx-ffi-wasm") as unknown as Promise<WasmPkg>;
 }
 
 /** Load WASM from svg3dx-core. Safe to call multiple times. */
@@ -83,6 +136,11 @@ export async function initWasm(
   return initPromise;
 }
 
+function requirePkg(): WasmPkg {
+  if (!pkg) throw new Error("WASM not initialized");
+  return pkg;
+}
+
 export async function parseSvg(
   svgText: string,
   params: ParamMap = {},
@@ -90,7 +148,7 @@ export async function parseSvg(
   options: ParseSvgOptions = {}
 ): Promise<EvaluationResult> {
   await initWasm();
-  if (!pkg) throw new Error("WASM not initialized");
+  const p = requirePkg();
   const retainInactive = options.retainInactive === true;
   const extraDefs = (options.extraDefs ?? []).filter(Boolean);
   const paramsJson = JSON.stringify(params);
@@ -99,13 +157,118 @@ export async function parseSvg(
     model ||
     retainInactive ||
     extraDefs.length > 0
-      ? pkg.parse_svg3dx_with_params(
+      ? p.parse_svg3dx_with_params(
           svgText,
           paramsJson,
           model ?? undefined,
           retainInactive ? true : undefined,
           extraDefs.length ? JSON.stringify(extraDefs) : undefined
         )
-      : pkg.parse_svg3dx(svgText);
+      : p.parse_svg3dx(svgText);
   return normalizeResult(raw);
+}
+
+/** Thin wrapper around WASM `Svg3dxSession` for progressive open + param diffs. */
+export class DocumentEvalSession {
+  private inner: WasmSession;
+  private source: string;
+
+  private constructor(inner: WasmSession, source: string) {
+    this.inner = inner;
+    this.source = source;
+  }
+
+  get svgText(): string {
+    return this.source;
+  }
+
+  static async beginOpenProgressive(
+    svgText: string,
+    params: ParamMap = {},
+    model?: string,
+    options: ParseSvgOptions = {}
+  ): Promise<DocumentEvalSession> {
+    await initWasm();
+    const p = requirePkg();
+    const extraDefs = (options.extraDefs ?? []).filter(Boolean);
+    const inner = p.Svg3dxSession.beginOpenProgressive(
+      svgText,
+      JSON.stringify(params),
+      model ?? undefined,
+      options.retainInactive === true ? true : undefined,
+      extraDefs.length ? JSON.stringify(extraDefs) : undefined
+    );
+    return new DocumentEvalSession(inner, svgText);
+  }
+
+  beginReloadProgressive(svgText: string): void {
+    this.inner.beginReloadProgressive(svgText);
+    this.source = svgText;
+  }
+
+  nextBatch(): EvalBatch | null {
+    const raw = this.inner.nextBatch();
+    if (raw == null) return null;
+    return normalizeBatch(raw);
+  }
+
+  progressiveModels(): import("./types.js").ModelDesc[] {
+    return (reviveMaps(this.inner.progressiveModels()) ??
+      []) as import("./types.js").ModelDesc[];
+  }
+
+  progressiveMaterials(): import("./types.js").MaterialDesc[] {
+    return (reviveMaps(this.inner.progressiveMaterials()) ??
+      []) as import("./types.js").MaterialDesc[];
+  }
+
+  progressiveWarnings(): string[] {
+    return (reviveMaps(this.inner.progressiveWarnings()) ?? []) as string[];
+  }
+
+  progressiveTotalHint(): number | undefined {
+    const n = this.inner.progressiveTotalHint();
+    return typeof n === "number" && Number.isFinite(n) ? n : undefined;
+  }
+
+  finishProgressive(): UpdateResult {
+    return normalizeUpdate(this.inner.finishProgressive());
+  }
+
+  setParams(params: ParamMap): UpdateResult {
+    return normalizeUpdate(this.inner.setParams(JSON.stringify(params)));
+  }
+
+  patchParams(params: ParamMap): UpdateResult {
+    return normalizeUpdate(this.inner.patchParams(JSON.stringify(params)));
+  }
+
+  setModel(model?: string): UpdateResult {
+    return normalizeUpdate(this.inner.setModel(model ?? undefined));
+  }
+
+  setExtraDefs(ids: string[]): UpdateResult {
+    return normalizeUpdate(
+      this.inner.setExtraDefs(JSON.stringify(ids.filter(Boolean)))
+    );
+  }
+
+  setRetainInactive(retain: boolean): UpdateResult {
+    return normalizeUpdate(this.inner.setRetainInactive(retain));
+  }
+
+  /** Full sync reload (parse + evaluate). Prefer progressive for large docs. */
+  reload(svgText: string): UpdateResult {
+    const update = normalizeUpdate(this.inner.reload(svgText));
+    this.source = svgText;
+    return update;
+  }
+
+  dispose(): void {
+    try {
+      this.inner.free();
+    } catch {
+      /* already freed */
+    }
+  }
 }

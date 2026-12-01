@@ -14,7 +14,7 @@ import {
   TOP_EYE_OFFSET,
   WORLD_UP,
 } from "./coords.js";
-import { Svg3dxViewer } from "./scene.js";
+import { Svg3dxViewer, type FitPose } from "./scene.js";
 import { ParamPanel } from "./ParamPanel.js";
 import { ModelBar } from "./ModelBar.js";
 import { ParamsBar, type ParamRowState } from "./ParamsBar.js";
@@ -46,11 +46,32 @@ import {
   SELECTION_OUTLINE_TUNING,
   applySelectionEdgeColors,
 } from "./selectionStyle.js";
-import { initWasm, parseSvg, type ParamMap } from "./wasm.js";
-import type { EvaluationResult } from "./types.js";
+import {
+  DocumentEvalSession,
+  initWasm,
+  type ParamMap,
+} from "./wasm.js";
+import type { EvalBatch, EvaluationResult, UpdateResult } from "./types.js";
 import { PlaneHelper } from "./PlaneHelper.js";
 import { AnimationRuntime } from "./animation/runtime.js";
 import type { AnimationDesc } from "./animation/types.js";
+import {
+  hydrateGltfPlaceholders,
+  type GltfAssetUrlMap,
+} from "./gltf.js";
+import { materialLibraryFromResult } from "./materials.js";
+import { recomputeBoolFallbacks } from "./bool.js";
+
+export type LoadPhase =
+  | "parsing"
+  | "evaluating"
+  | "building"
+  | "assets"
+  | "done";
+
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
 
 // Before any Object3D / lookAt / controls: svg3dx Z-up.
 applyWorldUp();
@@ -155,6 +176,14 @@ export interface CreateViewerOptions {
    * Takes precedence over documentBaseUrl for matching hrefs.
    */
   documentAssetUrls?: Record<string, string>;
+  /**
+   * Show a 2px top progress line while loading / updating (default true).
+   */
+  showLoadProgress?: boolean;
+  /** Optional host hook for load / update phases. */
+  onLoadPhase?: (phase: LoadPhase) => void;
+  /** Optional host hook for each progressive eval batch. */
+  onEvalBatch?: (batch: EvalBatch) => void;
 }
 
 /**
@@ -256,12 +285,34 @@ export class EmbedViewer {
    * Avoids “off-center / clipped” after panel resize or HiDPI first paint.
    */
   private autoFit = true;
+  /** While progressive load runs and user has not grabbed the camera. */
+  private progressiveCamTrack = false;
+  /** Last tracked content sphere radius (for growth threshold). */
+  private progressiveCamRadius = 0;
+  private camTween: {
+    t0: number;
+    duration: number;
+    fromPos: THREE.Vector3;
+    toPos: THREE.Vector3;
+    fromTarget: THREE.Vector3;
+    toTarget: THREE.Vector3;
+    fromNear: number;
+    toNear: number;
+    fromFar: number;
+    toFar: number;
+  } | null = null;
   private lastCssSize = { w: 0, h: 0 };
   private clock = new THREE.Clock();
   private onParamsChange?: (params: ParamMap) => void;
   private onWarnings?: (warnings: string[]) => void;
   private onResult?: (result: EvaluationResult) => void;
   private onModelChange?: (modelId: string) => void;
+  private onLoadPhase?: (phase: LoadPhase) => void;
+  private onEvalBatch?: (batch: EvalBatch) => void;
+  private showLoadProgress = true;
+  private progressTrack: HTMLElement | null = null;
+  private progressFill: HTMLElement | null = null;
+  private session: DocumentEvalSession | null = null;
   private onPointerDown: ((event: PointerEvent) => void) | null = null;
   private onPointerUp: ((event: PointerEvent) => void) | null = null;
   private pointerDown: { x: number; y: number; button: number } | null = null;
@@ -302,6 +353,9 @@ export class EmbedViewer {
     this.onWarnings = options.onWarnings;
     this.onResult = options.onResult;
     this.onModelChange = options.onModelChange;
+    this.onLoadPhase = options.onLoadPhase;
+    this.onEvalBatch = options.onEvalBatch;
+    this.showLoadProgress = options.showLoadProgress !== false;
     this.locale = options.locale ?? detectViewerLocale();
 
     container.style.position = container.style.position || "relative";
@@ -312,6 +366,9 @@ export class EmbedViewer {
     this.stage.style.cssText =
       "position:absolute;inset:0;display:flex;flex-direction:row;min-width:0;min-height:0;overflow:hidden;";
     container.appendChild(this.stage);
+
+    // Progress element is mounted at the end of the constructor so it stacks
+    // above left chrome / canvas (see mountLoadProgress).
 
     this.kernelHost = document.createElement("div");
     this.kernelHost.className = "svg3dx-kernel-host";
@@ -329,6 +386,12 @@ export class EmbedViewer {
     this.scene.background = new THREE.Color(options.background ?? 0xe8eef2);
     this.camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100000);
     this.camera.up.copy(WORLD_UP);
+    // Safe default iso so OrbitControls is not singular before first content.
+    {
+      const eye = DEFAULT_EYE_OFFSET.clone().normalize();
+      const dist = 10;
+      this.camera.position.set(eye.x * dist, eye.y * dist, eye.z * dist);
+    }
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -348,6 +411,8 @@ export class EmbedViewer {
     controlsEvents.addEventListener("start", () => {
       this.autoFit = false;
       this.pendingFit = false;
+      this.progressiveCamTrack = false;
+      this.camTween = null;
       // Damping applies inside update(); kick the on-demand loop.
       this.invalidate();
     });
@@ -609,8 +674,21 @@ export class EmbedViewer {
     (this as unknown as { _ro: ResizeObserver })._ro = ro;
 
     this.resize();
+    this.mountLoadProgress();
     // Demand-driven: idle static scenes do not keep a RAF loop alive.
     this.invalidate();
+  }
+
+  private mountLoadProgress(): void {
+    if (!this.showLoadProgress || this.progressTrack) return;
+    this.progressTrack = document.createElement("div");
+    this.progressTrack.className = "svg3dx-load-progress";
+    this.progressTrack.setAttribute("aria-hidden", "true");
+    this.progressFill = document.createElement("div");
+    this.progressFill.className = "svg3dx-load-progress__fill";
+    this.progressTrack.appendChild(this.progressFill);
+    // Last child of the host → above stage / left chrome.
+    this.container.appendChild(this.progressTrack);
   }
 
   /**
@@ -698,19 +776,99 @@ export class EmbedViewer {
     // Skip OrbitControls while ViewHelper owns the camera, otherwise lookAt
     // fights the axis-home animation every frame.
     let keepGoing = this.continuousRender;
+    if (this.camTween) keepGoing = true;
     if (this.viewHelperVisible && this.viewHelper.animating) {
       this.viewHelper.update(delta);
       keepGoing = true;
     }
-    if (!(this.viewHelperVisible && this.viewHelper.animating)) {
+    if (!(this.viewHelperVisible && this.viewHelper.animating) && !this.camTween) {
       // update() returns true while damping / user motion still changes the camera.
       if (this.controls.update()) keepGoing = true;
     }
+    if (this.camTween) this.stepCamTween();
     this.applyAnimationFrame(delta);
     // Keep plane/axes at a stable screen fraction while orbiting/zooming.
     this.syncWorldHelpersSize();
     this.paint();
-    if (keepGoing || this.animation.isPlaying) this.invalidate();
+    if (keepGoing || this.animation.isPlaying || this.camTween) this.invalidate();
+  }
+
+  private easeOutCubic(t: number): number {
+    const u = 1 - t;
+    return 1 - u * u * u;
+  }
+
+  private startCamTween(pose: FitPose, durationMs: number): void {
+    const toPos = pose.center
+      .clone()
+      .addScaledVector(pose.eye, pose.dist);
+    this.camTween = {
+      t0: performance.now(),
+      duration: Math.max(1, durationMs),
+      fromPos: this.camera.position.clone(),
+      toPos,
+      fromTarget: this.controls.target.clone(),
+      toTarget: pose.center.clone(),
+      fromNear: this.camera.near,
+      toNear: pose.near,
+      fromFar: this.camera.far,
+      toFar: pose.far,
+    };
+    this.invalidate();
+  }
+
+  private stepCamTween(): void {
+    const tw = this.camTween;
+    if (!tw) return;
+    const t = Math.min(1, (performance.now() - tw.t0) / tw.duration);
+    const e = this.easeOutCubic(t);
+    this.camera.position.lerpVectors(tw.fromPos, tw.toPos, e);
+    this.controls.target.lerpVectors(tw.fromTarget, tw.toTarget, e);
+    this.camera.near = tw.fromNear + (tw.toNear - tw.fromNear) * e;
+    this.camera.far = tw.fromFar + (tw.toFar - tw.fromFar) * e;
+    this.camera.up.copy(WORLD_UP);
+    this.camera.updateProjectionMatrix();
+    this.controls.update();
+    if (t >= 1) this.camTween = null;
+  }
+
+  /**
+   * Progressive / soft framing: expand the view as content grows.
+   * First non-empty content animates from the default iso; later growth
+   * animates distance/target. User orbit disables tracking.
+   */
+  private trackProgressiveCamera(options: {
+    animate?: boolean;
+    force?: boolean;
+    durationMs?: number;
+  } = {}): void {
+    if (!this.progressiveCamTrack && !options.force) return;
+    if (!this.autoFit && !options.force) return;
+    const pose = this.viewer.computeFitPose(
+      this.camera,
+      this.fitCameraOptions()
+    );
+    if (pose.empty) return;
+
+    const first = this.progressiveCamRadius <= 0;
+    const grew =
+      first || pose.radius > this.progressiveCamRadius * 1.08 + 1e-6;
+    if (!grew && !options.force) return;
+
+    this.progressiveCamRadius = Math.max(
+      this.progressiveCamRadius,
+      pose.radius
+    );
+
+    const animate = options.animate !== false;
+    const duration = options.durationMs ?? (first ? 280 : 320);
+    if (!animate || duration <= 0) {
+      this.camTween = null;
+      this.viewer.applyFitPose(pose, this.camera, this.controls);
+      this.invalidate();
+      return;
+    }
+    this.startCamTween(pose, duration);
   }
 
   private applyAnimationFrame(delta: number): void {
@@ -747,7 +905,11 @@ export class EmbedViewer {
   private queueAnimReload(): void {
     if (this.animReloadQueued || !this.svgText || this.plainSvg) return;
     this.animReloadQueued = true;
-    void this.reload({ fitCamera: false, fromAnimation: true }).finally(() => {
+    void this.revalidateSession({
+      fitCamera: false,
+      fromAnimation: true,
+      kind: "params",
+    }).finally(() => {
       this.animReloadQueued = false;
     });
   }
@@ -861,7 +1023,7 @@ export class EmbedViewer {
         : { ...params };
     if (!this.svgText) return null;
     // Keep animation clock; only geometry / params change.
-    return this.reload({ fitCamera: false, fromAnimation: true });
+    return this.revalidateSession({ fitCamera: false, fromAnimation: true });
   }
 
   /**
@@ -886,7 +1048,7 @@ export class EmbedViewer {
     this.syncLiveParamDisplay();
     if (!this.svgText) return null;
     // Preserve scrub time; stay paused after pin.
-    return this.reload({ fitCamera: false, fromAnimation: true });
+    return this.revalidateSession({ fitCamera: false, fromAnimation: true });
   }
 
   /** Drop an explicit external pin so animation / DOM can drive the key again. */
@@ -896,7 +1058,7 @@ export class EmbedViewer {
     delete next[name];
     this.params = next;
     if (!this.svgText) return null;
-    return this.reload({ fitCamera: false, fromAnimation: true });
+    return this.revalidateSession({ fitCamera: false, fromAnimation: true });
   }
 
   getParams(): ParamMap {
@@ -933,7 +1095,10 @@ export class EmbedViewer {
       this.syncModelBar(this.lastResult);
       return null;
     }
-    return this.reload({ fitCamera: options.fitCamera !== false });
+    return this.revalidateSession({
+      fitCamera: options.fitCamera !== false,
+      kind: "model",
+    });
   }
 
   getModel(): string | undefined {
@@ -964,7 +1129,10 @@ export class EmbedViewer {
     if (options.reload === false || !this.svgText) {
       return this.lastResult;
     }
-    return this.reload({ fitCamera: options.fitCamera === true });
+    return this.revalidateSession({
+      fitCamera: options.fitCamera === true,
+      kind: "extraDefs",
+    });
   }
 
   getExtraDefs(): string[] {
@@ -1122,76 +1290,331 @@ export class EmbedViewer {
     this.paint();
   }
 
+  private setLoadProgress(
+    value: number | "indeterminate" | null,
+    phase?: LoadPhase
+  ): void {
+    if (phase) this.onLoadPhase?.(phase);
+    if (!this.progressTrack || !this.progressFill) return;
+    if (value === null) {
+      this.progressTrack.classList.remove(
+        "svg3dx-load-progress--visible",
+        "svg3dx-load-progress--indeterminate"
+      );
+      this.progressFill.style.transform = "scaleX(0)";
+      return;
+    }
+    this.progressTrack.classList.add("svg3dx-load-progress--visible");
+    if (value === "indeterminate") {
+      this.progressTrack.classList.add("svg3dx-load-progress--indeterminate");
+      return;
+    }
+    this.progressTrack.classList.remove("svg3dx-load-progress--indeterminate");
+    const t = Math.max(0, Math.min(1, value));
+    this.progressFill.style.transform = `scaleX(${t})`;
+  }
+
+  private evalParams(): ParamMap {
+    // Spec §2.3: external (host/UI params) > animation samples > DOM.
+    return {
+      ...this.animParamOverrides,
+      ...this.params,
+    };
+  }
+
+  private disposeSession(): void {
+    this.session?.dispose();
+    this.session = null;
+  }
+
+  private async bindUpdateResult(
+    update: UpdateResult,
+    gen: number,
+    options: { fitCamera?: boolean; fromAnimation?: boolean; incremental?: boolean }
+  ): Promise<EvaluationResult> {
+    const result = update.result;
+    if (gen !== this.reloadGeneration) return this.lastResult ?? result;
+    this.lastResult = result;
+    if (result.warnings.length) this.onWarnings?.(result.warnings);
+
+    const bind = this.fromResultQueue.then(async () => {
+      if (gen !== this.reloadGeneration) return;
+      this.setLoadProgress(0.9, "building");
+      let applied = false;
+      if (options.incremental) {
+        applied = this.viewer.applyUpdateChanges(
+          update.changes,
+          result,
+          this.mode
+        );
+        if (applied) {
+          const library = materialLibraryFromResult(result.materials);
+          await hydrateGltfPlaceholders(
+            this.viewer.root,
+            this.documentBaseUrl,
+            library,
+            this.documentAssetUrls as GltfAssetUrlMap | undefined,
+            { afterInstance: this.viewer.buildHooks.afterGltfHydrated }
+          );
+          recomputeBoolFallbacks(
+            this.viewer.root,
+            this.mode ?? result.models.find((m) => m.active)?.mode ?? "solid",
+            library
+          );
+        }
+      }
+      if (!applied) {
+        await this.viewer.fromResult(
+          result,
+          this.mode,
+          this.svgText,
+          this.documentBaseUrl,
+          this.documentAssetUrls
+        );
+      }
+      this.setLoadProgress(1, "assets");
+    });
+    this.fromResultQueue = bind.catch(() => {});
+    await bind;
+    if (gen !== this.reloadGeneration) {
+      this.setLoadProgress(null);
+      return this.lastResult ?? result;
+    }
+    return this.finalizeReload(result, gen, options);
+  }
+
+  private async finalizeReload(
+    result: EvaluationResult,
+    gen: number,
+    options: { fitCamera?: boolean; fromAnimation?: boolean }
+  ): Promise<EvaluationResult> {
+    if (gen !== this.reloadGeneration) {
+      this.setLoadProgress(null);
+      return this.lastResult ?? result;
+    }
+    this.syncAnimationsAfterBind(result, !options.fromAnimation);
+    this.syncWorldHelpersSize();
+    this.syncKernelHost();
+    if (!options.fromAnimation) {
+      this.syncChromeForDocument(result);
+    }
+    if (options.fitCamera !== false) {
+      this.autoFit = true;
+      // Soft final framing (animate if we were tracking; snap if tiny canvas).
+      const w = this.canvasWrap.clientWidth;
+      const h = this.canvasWrap.clientHeight;
+      if (w < 32 || h < 32) {
+        this.progressiveCamTrack = false;
+        this.camTween = null;
+        const framed = this.viewer.fitCamera(
+          this.camera,
+          this.controls,
+          this.fitCameraOptions()
+        );
+        this.pendingFit = framed;
+      } else if (this.progressiveCamTrack || this.progressiveCamRadius > 0) {
+        this.progressiveCamTrack = true;
+        this.trackProgressiveCamera({
+          force: true,
+          animate: true,
+          durationMs: 360,
+        });
+        this.progressiveCamTrack = false;
+        this.pendingFit = false;
+      } else {
+        this.viewer.fitCamera(
+          this.camera,
+          this.controls,
+          this.fitCameraOptions()
+        );
+        this.pendingFit = false;
+      }
+    } else {
+      this.progressiveCamTrack = false;
+    }
+    this.onResult?.(result);
+    this.setLoadProgress(1, "done");
+    this.invalidate();
+    // Hide after a paint so the bar can reach 100%.
+    await nextFrame();
+    if (gen === this.reloadGeneration) this.setLoadProgress(null);
+    return result;
+  }
+
+  /**
+   * Re-evaluate via session without re-parsing XML (params / model / extras).
+   * Falls back to full progressive `reload` when no session is available.
+   */
+  private async revalidateSession(
+    options: {
+      fitCamera?: boolean;
+      fromAnimation?: boolean;
+      kind?: "params" | "model" | "extraDefs" | "retainInactive";
+    } = {}
+  ): Promise<EvaluationResult> {
+    if (this.plainSvg || !this.svgText) {
+      return this.lastResult ?? emptyEvaluationResult();
+    }
+    if (!this.session || this.session.svgText !== this.svgText) {
+      return this.reload(options);
+    }
+    const gen = ++this.reloadGeneration;
+    this.setLoadProgress("indeterminate", "evaluating");
+    try {
+      const kind = options.kind ?? "params";
+      let update: UpdateResult;
+      if (kind === "model") {
+        update = this.session.setModel(this.model);
+      } else if (kind === "extraDefs") {
+        update = this.session.setExtraDefs(this.extraDefs);
+      } else if (kind === "retainInactive") {
+        update = this.session.setRetainInactive(this.retainInactive);
+      } else {
+        update = this.session.setParams(this.evalParams());
+      }
+      if (gen !== this.reloadGeneration) {
+        this.setLoadProgress(null);
+        return this.lastResult ?? update.result;
+      }
+      return await this.bindUpdateResult(update, gen, {
+        ...options,
+        incremental: true,
+      });
+    } catch (err) {
+      console.warn("[svg3dx-viewer] session revalidate failed; reopening", err);
+      this.disposeSession();
+      return this.reload(options);
+    }
+  }
+
   private async reload(
     options: { fitCamera?: boolean; fromAnimation?: boolean } = {}
   ): Promise<EvaluationResult> {
     const gen = ++this.reloadGeneration;
     this.plainSvg = !isSvg3dxDocument(this.svgText);
     this.applyDisplayLayout();
+    this.setLoadProgress(0.02, "parsing");
 
-    let result: EvaluationResult;
     if (this.plainSvg) {
-      // Core refuses evaluation without svg3d="true"; still show 2D via svg2d + kernel.
-      result = emptyEvaluationResult();
-    } else {
-      // Spec §2.3: external (host/UI params) > animation samples > DOM.
-      const evalParams: ParamMap = {
-        ...this.animParamOverrides,
-        ...this.params,
-      };
-      result = await parseSvg(this.svgText, evalParams, this.model, {
-        retainInactive: this.retainInactive,
-        extraDefs: this.extraDefs,
+      this.disposeSession();
+      const result = emptyEvaluationResult();
+      this.lastResult = result;
+      const bind = this.fromResultQueue.then(async () => {
+        if (gen !== this.reloadGeneration) return;
+        this.setLoadProgress(0.5, "building");
+        await this.viewer.fromResult(
+          result,
+          this.mode,
+          this.svgText,
+          this.documentBaseUrl,
+          this.documentAssetUrls
+        );
       });
+      this.fromResultQueue = bind.catch(() => {});
+      await bind;
+      return this.finalizeReload(result, gen, options);
     }
 
-    if (gen !== this.reloadGeneration) {
-      return this.lastResult ?? result;
-    }
-
-    this.lastResult = result;
-    if (result.warnings.length) this.onWarnings?.(result.warnings);
-    // Queue scene binds so an older hydrate cannot clear a newer one mid-flight.
-    const bind = this.fromResultQueue.then(async () => {
-      if (gen !== this.reloadGeneration) return;
-      await this.viewer.fromResult(
-        result,
-        this.mode,
-        // Always pass markup so ordinary SVG tags become XY-plane primitives.
+    const evalParams = this.evalParams();
+    this.setLoadProgress(0.05, "parsing");
+    try {
+      this.disposeSession();
+      this.session = await DocumentEvalSession.beginOpenProgressive(
         this.svgText,
-        this.documentBaseUrl,
-        this.documentAssetUrls
+        evalParams,
+        this.model,
+        {
+          retainInactive: this.retainInactive,
+          extraDefs: this.extraDefs,
+        }
       );
-    });
-    this.fromResultQueue = bind.catch(() => {});
-    await bind;
-    if (gen !== this.reloadGeneration) {
-      return this.lastResult ?? result;
+      if (gen !== this.reloadGeneration) {
+        this.disposeSession();
+        this.setLoadProgress(null);
+        return this.lastResult ?? emptyEvaluationResult();
+      }
+
+      const models = this.session.progressiveModels();
+      const materials = this.session.progressiveMaterials();
+      const earlyWarnings = this.session.progressiveWarnings();
+      const totalHint = this.session.progressiveTotalHint() ?? 0;
+      this.setLoadProgress(0.08, "evaluating");
+      if (earlyWarnings.length) this.onWarnings?.(earlyWarnings);
+
+      const wantFit = options.fitCamera !== false;
+      if (wantFit) {
+        this.autoFit = true;
+        this.progressiveCamTrack = true;
+        this.progressiveCamRadius = 0;
+        this.camTween = null;
+      }
+
+      const bind = this.fromResultQueue.then(async () => {
+        if (gen !== this.reloadGeneration || !this.session) return;
+        this.viewer.beginProgressiveBind(
+          {
+            models,
+            materials,
+            warnings: earlyWarnings,
+            active_model:
+              models.find((m) => m.active)?.id ?? models[0]?.id ?? null,
+          },
+          this.mode
+        );
+
+        for (;;) {
+          if (gen !== this.reloadGeneration || !this.session) return;
+          const batch = this.session.nextBatch();
+          if (!batch) break;
+          this.onEvalBatch?.(batch);
+          if (batch.phase === "evaluating") {
+            this.viewer.appendInstructions(batch.instructions);
+            const denom = (batch.total_hint ?? totalHint) || 1;
+            const evalFrac = Math.min(1, (batch.index + 1) / denom);
+            this.setLoadProgress(0.08 + evalFrac * 0.62, "evaluating");
+            if (wantFit) this.trackProgressiveCamera();
+            this.invalidate();
+            await nextFrame();
+          }
+          if (batch.phase === "done") break;
+        }
+
+        if (gen !== this.reloadGeneration || !this.session) return;
+        this.setLoadProgress(0.75, "building");
+        const update = this.session.finishProgressive();
+        this.lastResult = update.result;
+        if (update.result.warnings.length) {
+          this.onWarnings?.(update.result.warnings);
+        }
+        await this.viewer.finishProgressiveBind(
+          update.result,
+          this.svgText,
+          this.documentBaseUrl,
+          this.documentAssetUrls,
+          this.mode
+        );
+        if (wantFit) {
+          this.trackProgressiveCamera({
+            force: true,
+            animate: true,
+            durationMs: 280,
+          });
+        }
+        this.setLoadProgress(0.95, "assets");
+      });
+      this.fromResultQueue = bind.catch(() => {});
+      await bind;
+      if (gen !== this.reloadGeneration) {
+        this.setLoadProgress(null);
+        return this.lastResult ?? emptyEvaluationResult();
+      }
+      const result = this.lastResult ?? emptyEvaluationResult();
+      return this.finalizeReload(result, gen, options);
+    } catch (err) {
+      this.disposeSession();
+      this.setLoadProgress(null);
+      throw err;
     }
-    this.syncAnimationsAfterBind(result, !options.fromAnimation);
-    this.syncWorldHelpersSize();
-    this.syncKernelHost();
-    // Param anim reloads every sampled frame — rebuilding ParamsBar would steal
-    // focus and make the list uneditable while the clock runs.
-    if (!options.fromAnimation) {
-      this.syncChromeForDocument(result);
-    }
-    if (options.fitCamera !== false) {
-      this.autoFit = true;
-      // Plain SVG → ViewHelper +Z home; svg3dx → CAD iso. No other differences.
-      const framed = this.viewer.fitCamera(
-        this.camera,
-        this.controls,
-        this.fitCameraOptions()
-      );
-      const w = this.canvasWrap.clientWidth;
-      const h = this.canvasWrap.clientHeight;
-      // Fit before layout settles uses a wrong aspect — redo on next good resize.
-      this.pendingFit = framed && (w < 32 || h < 32);
-    }
-    this.onResult?.(result);
-    this.invalidate();
-    return result;
   }
 
   /**

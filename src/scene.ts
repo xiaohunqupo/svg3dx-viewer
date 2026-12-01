@@ -12,8 +12,14 @@ import {
   SVG3DX_GLTF_INSTANCE,
   type GltfAssetUrlMap,
 } from "./gltf.js";
-import type { EvaluationResult, GeometryInstruction } from "./types.js";
+import type {
+  EvaluationResult,
+  GeometryInstruction,
+  ModelDesc,
+  NodeChange,
+} from "./types.js";
 import type { SceneBuildHooks } from "./sceneBuild.js";
+import type { MaterialLibrary } from "./materials.js";
 
 export type { SceneBuildHooks } from "./sceneBuild.js";
 
@@ -27,6 +33,26 @@ export interface FitCameraOptions {
   object?: THREE.Object3D;
 }
 
+/** Framing pose for fit / progressive camera tracking. */
+export type FitPose = {
+  center: THREE.Vector3;
+  eye: THREE.Vector3;
+  dist: number;
+  radius: number;
+  near: number;
+  far: number;
+  empty: boolean;
+};
+
+type ProgressiveBindState = {
+  mode: string;
+  library: MaterialLibrary;
+  model: ModelDesc | null;
+  groupsById: Map<string, GeometryInstruction>;
+  /** group_id → first use index already placed (for multi-use later). */
+  placedUses: Set<string>;
+};
+
 /** Low-level scene binder: EvaluationResult → THREE objects. */
 export class Svg3dxViewer {
   readonly scene: THREE.Scene;
@@ -38,6 +64,7 @@ export class Svg3dxViewer {
   includeDefsWorld = false;
   /** Optional host hooks for instruction → Object3D construction. */
   buildHooks: SceneBuildHooks = {};
+  private progressive: ProgressiveBindState | null = null;
 
   constructor(scene?: THREE.Scene) {
     this.scene = scene ?? new THREE.Scene();
@@ -52,52 +79,68 @@ export class Svg3dxViewer {
       this.root.remove(child);
       disposeObject(child);
     }
+    this.progressive = null;
   }
 
   /**
-   * Bind evaluated geometry into the scene.
-   * When a model is active, its `<s3dx:use>` references are shown
-   * (each with that use's `s3dx:transform`). With `includeDefsWorld`, each
-   * defs group is also kept hidden at the group's own transform.
-   * Ordinary SVG 2D tags (text/rect/…) become XY-plane primitives when `svgText` is set.
+   * Start a progressive bind: clear scene and prepare mode/materials.
+   * Pass partial meta (models/materials/warnings) when known; may be updated
+   * again in `finishProgressiveBind` with the final EvaluationResult.
    */
-  /**
-   * Bind evaluated geometry into the scene, then asynchronously load any
-   * `s3dx:gltf` placeholders (relative `href` resolved against `documentBaseUrl`).
-   */
-  async fromResult(
-    result: EvaluationResult,
-    modeOverride?: string,
-    svgText?: string,
-    documentBaseUrl?: string,
-    assetUrls?: GltfAssetUrlMap
-  ): Promise<void> {
+  beginProgressiveBind(
+    meta: Pick<EvaluationResult, "models" | "materials" | "warnings"> & {
+      active_model?: string | null;
+    },
+    modeOverride?: string
+  ): void {
     this.clear();
-    for (const w of result.warnings) {
+    for (const w of meta.warnings ?? []) {
       console.warn("[svg3dx-viewer]", w);
     }
-    const model = resolveActiveModel(result);
+    const resultLike = {
+      instructions: [] as GeometryInstruction[],
+      models: meta.models ?? [],
+      materials: meta.materials,
+      active_model: meta.active_model ?? null,
+      warnings: meta.warnings ?? [],
+    } satisfies EvaluationResult;
+    const model = resolveActiveModel(resultLike);
     const mode = modeOverride ?? model?.mode ?? "solid";
-    const library = materialLibraryFromResult(result.materials);
+    const library = materialLibraryFromResult(meta.materials);
+    this.progressive = {
+      mode,
+      library,
+      model,
+      groupsById: new Map(),
+      placedUses: new Set(),
+    };
+  }
 
-    const groupsById = new Map<string, GeometryInstruction>();
-    for (const inst of result.instructions) {
+  /**
+   * Append one progressive eval batch (typically one top-level group).
+   * When a model is active, places matching `<s3dx:use>` instances.
+   */
+  appendInstructions(insts: GeometryInstruction[]): void {
+    const state = this.progressive;
+    if (!state) {
+      throw new Error("appendInstructions requires beginProgressiveBind");
+    }
+    for (const inst of insts) {
       if (inst.type === "group" && inst.id) {
-        groupsById.set(inst.id, inst);
+        state.groupsById.set(inst.id, inst);
       }
     }
 
+    const { model, mode, library } = state;
     if (model && model.uses.length > 0) {
       for (let i = 0; i < model.uses.length; i++) {
         const use = model.uses[i]!;
         if (!use.group_id) continue;
-        const src = groupsById.get(use.group_id);
-        if (!src) {
-          console.warn(
-            `[svg3dx-viewer] model '${model.id}' references missing group '${use.group_id}'`
-          );
-          continue;
-        }
+        const src = state.groupsById.get(use.group_id);
+        if (!src) continue;
+        const placeKey = `${use.group_id}#${i}`;
+        if (state.placedUses.has(placeKey)) continue;
+        state.placedUses.add(placeKey);
         const defsPath = `defs:${use.group_id}`;
         const obj = buildThreeObject(
           src,
@@ -113,26 +156,11 @@ export class Svg3dxViewer {
         if (use.transform?.m?.length) {
           obj.applyMatrix4(mat4x3ToMatrix4(use.transform.m));
         }
+        obj.userData.svg3dxGroupId = use.group_id;
         this.root.add(obj);
       }
-      if (this.includeDefsWorld) {
-        for (const [id, src] of groupsById) {
-          const obj = buildThreeObject(
-            src,
-            mode,
-            `defs:${id}`,
-            library,
-            this.buildHooks
-          );
-          if (!obj) continue;
-          obj.name = `defs-world:${id}`;
-          obj.visible = false;
-          obj.userData.defsWorld = id;
-          this.root.add(obj);
-        }
-      }
     } else {
-      for (const inst of result.instructions) {
+      for (const inst of insts) {
         const path =
           inst.type === "group" && inst.id ? `defs:${inst.id}` : undefined;
         const obj = buildThreeObject(
@@ -142,7 +170,70 @@ export class Svg3dxViewer {
           library,
           this.buildHooks
         );
-        if (obj) this.root.add(obj);
+        if (obj) {
+          if (inst.type === "group" && inst.id) {
+            obj.userData.svg3dxGroupId = inst.id;
+          }
+          this.root.add(obj);
+        }
+      }
+    }
+  }
+
+  /**
+   * Finalize progressive bind: optional defs-world copies, SVG 2D, glTF, bools.
+   * Prefer passing the complete EvaluationResult from session finish.
+   */
+  async finishProgressiveBind(
+    result?: EvaluationResult,
+    svgText?: string,
+    documentBaseUrl?: string,
+    assetUrls?: GltfAssetUrlMap,
+    modeOverride?: string
+  ): Promise<void> {
+    let state = this.progressive;
+    if (result) {
+      for (const w of result.warnings) {
+        console.warn("[svg3dx-viewer]", w);
+      }
+      if (!state) {
+        this.beginProgressiveBind(result, modeOverride);
+        state = this.progressive!;
+        for (const inst of result.instructions) {
+          if (inst.type === "group" && inst.id) {
+            state.groupsById.set(inst.id, inst);
+          }
+        }
+      } else {
+        state.model = resolveActiveModel(result);
+        state.library = materialLibraryFromResult(result.materials);
+        if (modeOverride) state.mode = modeOverride;
+        else if (state.model?.mode) state.mode = state.model.mode;
+        for (const inst of result.instructions) {
+          if (inst.type === "group" && inst.id) {
+            state.groupsById.set(inst.id, inst);
+          }
+        }
+      }
+    }
+    if (!state) {
+      throw new Error("finishProgressiveBind requires beginProgressiveBind or result");
+    }
+
+    if (this.includeDefsWorld && state.model && state.model.uses.length > 0) {
+      for (const [id, src] of state.groupsById) {
+        const obj = buildThreeObject(
+          src,
+          state.mode,
+          `defs:${id}`,
+          state.library,
+          this.buildHooks
+        );
+        if (!obj) continue;
+        obj.name = `defs-world:${id}`;
+        obj.visible = false;
+        obj.userData.defsWorld = id;
+        this.root.add(obj);
       }
     }
 
@@ -154,12 +245,176 @@ export class Svg3dxViewer {
     await hydrateGltfPlaceholders(
       this.root,
       documentBaseUrl,
-      library,
+      state.library,
       assetUrls,
       { afterInstance: this.buildHooks.afterGltfHydrated }
     );
-    // Boolean + glTF was deferred (empty placeholders); retry CSG now meshes exist.
-    recomputeBoolFallbacks(this.root, mode, library);
+    recomputeBoolFallbacks(this.root, state.mode, state.library);
+    this.progressive = null;
+  }
+
+  /**
+   * Bind evaluated geometry into the scene, then asynchronously load any
+   * `s3dx:gltf` placeholders (relative `href` resolved against `documentBaseUrl`).
+   */
+  async fromResult(
+    result: EvaluationResult,
+    modeOverride?: string,
+    svgText?: string,
+    documentBaseUrl?: string,
+    assetUrls?: GltfAssetUrlMap
+  ): Promise<void> {
+    this.beginProgressiveBind(result, modeOverride);
+    this.appendInstructions(result.instructions);
+    await this.finishProgressiveBind(
+      result,
+      svgText,
+      documentBaseUrl,
+      assetUrls,
+      modeOverride
+    );
+  }
+
+  /**
+   * Apply session `NodeChange`s by replacing affected top-level use/group
+   * objects. Returns `false` when the host should fall back to full `fromResult`
+   * (e.g. empty changes with expected updates, or missing instructions).
+   */
+  applyUpdateChanges(
+    changes: NodeChange[],
+    result: EvaluationResult,
+    modeOverride?: string
+  ): boolean {
+    if (!changes.length) return false;
+    const model = resolveActiveModel(result);
+    const mode = modeOverride ?? model?.mode ?? "solid";
+    const library = materialLibraryFromResult(result.materials);
+    const groupsById = new Map<string, GeometryInstruction>();
+    for (const inst of result.instructions) {
+      if (inst.type === "group" && inst.id) {
+        groupsById.set(inst.id, inst);
+      }
+    }
+
+    const touchGroups = new Set<string>();
+    let needsFull = false;
+    for (const ch of changes) {
+      const top = topLevelGroupId(ch.node_id, groupsById);
+      if (!top) {
+        needsFull = true;
+        break;
+      }
+      touchGroups.add(top);
+    }
+    if (needsFull) return false;
+
+    for (const groupId of touchGroups) {
+      removeRootByGroupId(this.root, groupId);
+    }
+
+    if (model && model.uses.length > 0) {
+      for (let i = 0; i < model.uses.length; i++) {
+        const use = model.uses[i]!;
+        if (!use.group_id || !touchGroups.has(use.group_id)) continue;
+        const src = groupsById.get(use.group_id);
+        if (!src) continue;
+        const obj = buildThreeObject(
+          src,
+          mode,
+          `defs:${use.group_id}`,
+          library,
+          this.buildHooks
+        );
+        if (!obj) continue;
+        obj.name = `use:${use.group_id}`;
+        remapAsModelUse(obj, `model:${model.id}.${i}`, use.group_id);
+        if (use.transform?.m?.length) {
+          obj.applyMatrix4(mat4x3ToMatrix4(use.transform.m));
+        }
+        obj.userData.svg3dxGroupId = use.group_id;
+        this.root.add(obj);
+      }
+    } else {
+      for (const groupId of touchGroups) {
+        const src = groupsById.get(groupId);
+        if (!src) continue;
+        const obj = buildThreeObject(
+          src,
+          mode,
+          `defs:${groupId}`,
+          library,
+          this.buildHooks
+        );
+        if (!obj) continue;
+        obj.userData.svg3dxGroupId = groupId;
+        this.root.add(obj);
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Compute framing for current visible content (does not move the camera).
+   */
+  computeFitPose(
+    camera: THREE.PerspectiveCamera,
+    options: FitCameraOptions = {}
+  ): FitPose {
+    const target = options.object ?? this.root;
+    target.updateMatrixWorld(true);
+    const box = new THREE.Box3();
+    expandVisibleBounds(box, target);
+    const eye = (options.eyeOffset ?? DEFAULT_EYE_OFFSET).clone().normalize();
+    if (box.isEmpty()) {
+      return {
+        center: new THREE.Vector3(0, 0, 0),
+        eye,
+        dist: 10,
+        radius: 0,
+        near: 0.1,
+        far: 10000,
+        empty: true,
+      };
+    }
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const radius = Math.max(size.length() * 0.5, 1e-3);
+    const fov = THREE.MathUtils.degToRad(camera.fov);
+    const aspect = Math.max(camera.aspect || 1, 1e-4);
+    const fitH = radius / Math.tan(fov / 2);
+    const fitW = radius / (Math.tan(fov / 2) * aspect);
+    const dist = Math.max(fitH, fitW) * 1.35;
+    return {
+      center,
+      eye,
+      dist,
+      radius,
+      near: Math.max(0.1, dist / 100),
+      far: dist * 100,
+      empty: false,
+    };
+  }
+
+  applyFitPose(
+    pose: FitPose,
+    camera: THREE.PerspectiveCamera,
+    controls?: { target: THREE.Vector3; update: () => void }
+  ): void {
+    camera.up.copy(WORLD_UP);
+    camera.position.set(
+      pose.center.x + pose.eye.x * pose.dist,
+      pose.center.y + pose.eye.y * pose.dist,
+      pose.center.z + pose.eye.z * pose.dist
+    );
+    camera.near = pose.near;
+    camera.far = pose.far;
+    camera.updateProjectionMatrix();
+    if (controls) {
+      controls.target.copy(pose.center);
+      controls.update();
+    } else {
+      camera.lookAt(pose.center);
+    }
   }
 
   /**
@@ -172,57 +427,49 @@ export class Svg3dxViewer {
     controls?: { target: THREE.Vector3; update: () => void },
     options: FitCameraOptions = {}
   ): boolean {
-    const target = options.object ?? this.root;
-    target.updateMatrixWorld(true);
-    const box = new THREE.Box3();
-    expandVisibleBounds(box, target);
-    const eye = (options.eyeOffset ?? DEFAULT_EYE_OFFSET).clone().normalize();
-    // Always Z-up so OrbitControls orbits around world +Z (CAD-style).
-    camera.up.copy(WORLD_UP);
-    if (box.isEmpty()) {
-      // Camera at origin + target at origin makes OrbitControls unusable.
-      const dist = 10;
-      camera.position.set(eye.x * dist, eye.y * dist, eye.z * dist);
-      camera.near = 0.1;
-      camera.far = 10000;
-      camera.updateProjectionMatrix();
-      if (controls) {
-        controls.target.set(0, 0, 0);
-        controls.update();
-      } else {
-        camera.lookAt(0, 0, 0);
-      }
-      return false;
-    }
-    const size = box.getSize(new THREE.Vector3());
-    const center = box.getCenter(new THREE.Vector3());
-    // Sphere covering the AABB — more stable than maxDim for iso framing.
-    const radius = Math.max(size.length() * 0.5, 1e-3);
-    const fov = THREE.MathUtils.degToRad(camera.fov);
-    const aspect = Math.max(camera.aspect || 1, 1e-4);
-    // Fit sphere in both vertical and horizontal FOV (account for canvas aspect).
-    const fitH = radius / Math.tan(fov / 2);
-    const fitW = radius / (Math.tan(fov / 2) * aspect);
-    const dist = Math.max(fitH, fitW) * 1.35;
-    camera.position.set(
-      center.x + eye.x * dist,
-      center.y + eye.y * dist,
-      center.z + eye.z * dist
-    );
-    camera.near = Math.max(0.1, dist / 100);
-    camera.far = dist * 100;
-    camera.updateProjectionMatrix();
-    if (controls) {
-      controls.target.copy(center);
-      controls.update();
-    } else {
-      camera.lookAt(center);
-    }
-    return true;
+    const pose = this.computeFitPose(camera, options);
+    this.applyFitPose(pose, camera, controls);
+    return !pose.empty;
   }
 }
 
 const _fitBox = new THREE.Box3();
+
+function topLevelGroupId(
+  nodeId: string,
+  groupsById: Map<string, GeometryInstruction>
+): string | null {
+  if (groupsById.has(nodeId)) return nodeId;
+  const slash = nodeId.indexOf("/");
+  if (slash > 0) {
+    const head = nodeId.slice(0, slash);
+    if (groupsById.has(head)) return head;
+  }
+  for (const id of groupsById.keys()) {
+    if (nodeId === id || nodeId.startsWith(id + "/") || nodeId.startsWith(id + ".")) {
+      return id;
+    }
+  }
+  return null;
+}
+
+function removeRootByGroupId(root: THREE.Group, groupId: string): void {
+  const doomed: THREE.Object3D[] = [];
+  for (const child of root.children) {
+    if (
+      child.userData?.svg3dxGroupId === groupId ||
+      child.userData?.defsWorld === groupId ||
+      child.name === `use:${groupId}` ||
+      child.name === `defs-world:${groupId}`
+    ) {
+      doomed.push(child);
+    }
+  }
+  for (const child of doomed) {
+    root.remove(child);
+    disposeObject(child);
+  }
+}
 
 /** Bounds of `object` and its visible descendants. Hidden branches are left out. */
 function expandVisibleBounds(box: THREE.Box3, object: THREE.Object3D): void {
