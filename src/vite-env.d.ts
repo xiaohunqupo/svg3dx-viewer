@@ -45,6 +45,7 @@ declare module "svg3dx-ffi-wasm" {
     setExtraDefs(extra_defs_json: string): unknown;
     setRetainInactive(retain: boolean): unknown;
     reload(input: string): unknown;
+    resolveAttr(raw: string): unknown;
     revision(): bigint;
     lastUpdate(): unknown;
   }

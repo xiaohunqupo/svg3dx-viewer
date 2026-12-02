@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `DocumentEvalSession.resolveAttr` / `createViewer().resolveAttr` — host-side attribute resolve in document-root param scope (for vendor metadata expressions)
+
 ## [0.2.3] - 2026-12-01
 
 Depends on `svg3dx-ffi-wasm@^0.2.2`.

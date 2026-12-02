@@ -21,6 +21,8 @@ type WasmSession = {
   setExtraDefs(extra_defs_json: string): unknown;
   setRetainInactive(retain: boolean): unknown;
   reload(input: string): unknown;
+  /** Host attribute resolve: `{ ok, value }` or `{ ok: false, warning }`. */
+  resolveAttr?(raw: string): unknown;
   revision(): bigint | number;
   lastUpdate(): unknown;
 };
@@ -262,6 +264,27 @@ export class DocumentEvalSession {
     const update = normalizeUpdate(this.inner.reload(svgText));
     this.source = svgText;
     return update;
+  }
+
+  /**
+   * Resolve an attribute string in the document-root param scope (metadata hosts).
+   * Returns null if the WASM build has no `resolveAttr`.
+   */
+  resolveAttr(
+    raw: string
+  ): { ok: true; value: unknown } | { ok: false; warning: string } | null {
+    if (typeof this.inner.resolveAttr !== "function") return null;
+    const rawResult = reviveMaps(this.inner.resolveAttr(raw));
+    if (!rawResult || typeof rawResult !== "object") return null;
+    const o = rawResult as Record<string, unknown>;
+    if (o.ok === true) return { ok: true, value: o.value };
+    if (o.ok === false) {
+      return {
+        ok: false,
+        warning: typeof o.warning === "string" ? o.warning : "resolve failed",
+      };
+    }
+    return null;
   }
 
   dispose(): void {

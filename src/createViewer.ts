@@ -1065,6 +1065,16 @@ export class EmbedViewer {
   }
 
   /**
+   * Resolve an attribute expression via the live eval session (document-root
+   * param scope). Null when no session / WASM lacks resolveAttr.
+   */
+  resolveAttr(
+    raw: string
+  ): { ok: true; value: unknown } | { ok: false; warning: string } | null {
+    return this.session?.resolveAttr(raw) ?? null;
+  }
+
+  /**
    * Prefer this `s3dx:model` id for evaluation / display.
    * Reloads geometry when document text is already loaded.
    */
