@@ -6,6 +6,7 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { OutlinePass } from "three/addons/postprocessing/OutlinePass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
+import { BokehPass } from "three/addons/postprocessing/BokehPass.js";
 import { FXAAShader } from "three/addons/shaders/FXAAShader.js";
 import { ViewHelper } from "./vendor/ViewHelper.js";
 import {
@@ -320,6 +321,8 @@ export class EmbedViewer {
   private composer: EffectComposer;
   private outlinePass: OutlinePass;
   private fxaaPass: ShaderPass;
+  private bokehPass: BokehPass;
+  private filmGrainPass: ShaderPass;
   private axesHelper: THREE.AxesHelper | null = null;
   private planeHelper: PlaneHelper | null = null;
   /**
@@ -442,6 +445,13 @@ export class EmbedViewer {
     composerTarget.texture.name = "EffectComposer.rt1";
     this.composer = new EffectComposer(this.renderer, composerTarget);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bokehPass = new BokehPass(this.scene, this.camera, {
+      focus: 1.0,
+      aperture: 0.025,
+      maxblur: 0.01,
+    });
+    this.bokehPass.enabled = false;
+    this.composer.addPass(this.bokehPass);
     this.outlinePass = new OutlinePass(
       new THREE.Vector2(1, 1),
       this.scene,
@@ -450,6 +460,39 @@ export class EmbedViewer {
     this.outlinePass.pulsePeriod = 0;
     this.syncSelectionOutline();
     this.composer.addPass(this.outlinePass);
+    this.filmGrainPass = new ShaderPass({
+      name: "FilmGrainShader",
+      uniforms: {
+        tDiffuse: { value: null },
+        tGrain: { value: null },
+        intensity: { value: 0.15 },
+        time: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        uniform sampler2D tGrain;
+        uniform float intensity;
+        uniform float time;
+        varying vec2 vUv;
+        float rand(vec2 co) {
+          return fract(sin(dot(co.xy, vec2(12.9898, 78.233))) * 43758.5453);
+        }
+        void main() {
+          vec4 color = texture2D(tDiffuse, vUv);
+          float n = texture2D(tGrain, vUv * 4.0 + vec2(time, time * 0.7)).r;
+          n = mix(n, rand(vUv + time), 0.35);
+          color.rgb += (n - 0.5) * intensity;
+          gl_FragColor = color;
+        }`,
+    });
+    this.filmGrainPass.enabled = false;
+    this.composer.addPass(this.filmGrainPass);
     this.composer.addPass(new OutputPass());
     this.fxaaPass = new ShaderPass(FXAAShader);
     this.composer.addPass(this.fxaaPass);
@@ -924,6 +967,48 @@ export class EmbedViewer {
 
   getSelectedObjects(): THREE.Object3D[] {
     return this.outlinePass.selectedObjects;
+  }
+
+  /**
+   * Host depth-of-field via BokehPass (depth buffer). Not a document texture.
+   * `focus` is world-space distance; `aperture` / `maxblur` match three.js BokehPass.
+   */
+  setDepthOfField(opts: {
+    enabled?: boolean;
+    focus?: number;
+    aperture?: number;
+    maxblur?: number;
+  }): void {
+    if (opts.enabled != null) this.bokehPass.enabled = !!opts.enabled;
+    const u = this.bokehPass.uniforms as Record<
+      string,
+      { value: number } | undefined
+    >;
+    if (opts.focus != null && u.focus) u.focus.value = opts.focus;
+    if (opts.aperture != null && u.aperture) u.aperture.value = opts.aperture;
+    if (opts.maxblur != null && u.maxblur) u.maxblur.value = opts.maxblur;
+    this.invalidate();
+  }
+
+  /**
+   * Full-screen film grain. Optional `mapId` references a document `<s3dx:texture>`.
+   */
+  setFilmGrain(opts: {
+    enabled?: boolean;
+    intensity?: number;
+    mapId?: string | null;
+  }): void {
+    if (opts.enabled != null) this.filmGrainPass.enabled = !!opts.enabled;
+    if (opts.intensity != null) {
+      this.filmGrainPass.uniforms["intensity"].value = opts.intensity;
+    }
+    if (opts.mapId !== undefined) {
+      const tex = opts.mapId
+        ? this.viewer.textures.get(opts.mapId)
+        : null;
+      this.filmGrainPass.uniforms["tGrain"].value = tex;
+    }
+    this.invalidate();
   }
 
   /**
@@ -1586,6 +1671,7 @@ export class EmbedViewer {
 
       const models = this.session.progressiveModels();
       const materials = this.session.progressiveMaterials();
+      const textures = this.session.progressiveTextures();
       const earlyWarnings = this.session.progressiveWarnings();
       const totalHint = this.session.progressiveTotalHint() ?? 0;
       if (showProgress) this.setLoadProgress(0.08, "evaluating");
@@ -1601,10 +1687,15 @@ export class EmbedViewer {
 
       const bind = this.fromResultQueue.then(async () => {
         if (gen !== this.reloadGeneration || !this.session) return;
+        this.viewer.textures.setDocumentContext({
+          documentBaseUrl: this.documentBaseUrl,
+          assetUrls: this.documentAssetUrls,
+        });
         this.viewer.beginProgressiveBind(
           {
             models,
             materials,
+            textures,
             warnings: earlyWarnings,
             active_model:
               models.find((m) => m.active)?.id ?? models[0]?.id ?? null,
@@ -1915,6 +2006,10 @@ export class EmbedViewer {
     const el = this.renderer.domElement;
     this.renderer.setViewport(0, 0, el.clientWidth || 1, el.clientHeight || 1);
     this.renderer.setScissorTest(false);
+    if (this.filmGrainPass.enabled) {
+      this.filmGrainPass.uniforms["time"].value =
+        (performance.now() % 100000) * 0.001;
+    }
     this.composer.render();
     // Overlay gizmos: after outline so they never enter OutlinePass depth/edges.
     if (this.overlayScenes.length) {

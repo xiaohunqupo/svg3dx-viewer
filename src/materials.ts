@@ -1,14 +1,43 @@
 import * as THREE from "three";
 import type { MaterialDesc, Value } from "./types.js";
+import { activeTextures } from "./textures.js";
 
-/** Resolved metallic-roughness appearance (after fill × material.color). */
+/** Resolved metallic-roughness / physical appearance (after fill × material.color). */
 export interface ResolvedAppearance {
   color: [number, number, number, number];
   metalness: number;
   roughness: number;
+  emissive: [number, number, number];
+  emissiveIntensity: number;
+  ior: number;
+  transmission: number;
+  thickness: number;
+  clearcoat: number;
+  clearcoatRoughness: number;
+  occlusion: number;
+  normalScale: [number, number];
+  colorMapId?: string;
+  metalnessMapId?: string;
+  roughnessMapId?: string;
+  emissiveMapId?: string;
+  normalMapId?: string;
+  occlusionMapId?: string;
+  ormMapId?: string;
   /** Built-in keyword or document id (for diagnostics). */
   materialId: string;
 }
+
+const DEFAULT_PBR = {
+  emissive: [0, 0, 0] as [number, number, number],
+  emissiveIntensity: 1,
+  ior: 1.5,
+  transmission: 0,
+  thickness: 0,
+  clearcoat: 0,
+  clearcoatRoughness: 0,
+  occlusion: 1,
+  normalScale: [1, 1] as [number, number],
+};
 
 export type MaterialLibrary = Map<string, MaterialDesc>;
 
@@ -160,6 +189,49 @@ export function parseMaterialRef(ref: string): { kind: "id" | "keyword"; value: 
   return { kind: "keyword", value: ref.trim() };
 }
 
+function normalizeRgb3(
+  c: number[] | [number, number, number] | undefined,
+  fallback: [number, number, number]
+): [number, number, number] {
+  if (!c || c.length < 3) return [...fallback] as [number, number, number];
+  return [c[0]!, c[1]!, c[2]!];
+}
+
+function normalizeVec2(
+  c: number[] | [number, number] | undefined,
+  fallback: [number, number]
+): [number, number] {
+  if (!c) return [...fallback] as [number, number];
+  if (c.length >= 2) return [c[0]!, c[1]!];
+  if (c.length === 1) return [c[0]!, c[0]!];
+  return [...fallback] as [number, number];
+}
+
+function materialScalars(desc: Omit<MaterialDesc, "id"> | MaterialDesc) {
+  return {
+    color: normalizeColor4(desc.color),
+    metalness: desc.metalness,
+    roughness: desc.roughness,
+    emissive: normalizeRgb3(desc.emissive, DEFAULT_PBR.emissive),
+    emissiveIntensity: desc.emissive_intensity ?? DEFAULT_PBR.emissiveIntensity,
+    ior: desc.ior ?? DEFAULT_PBR.ior,
+    transmission: desc.transmission ?? DEFAULT_PBR.transmission,
+    thickness: desc.thickness ?? DEFAULT_PBR.thickness,
+    clearcoat: desc.clearcoat ?? DEFAULT_PBR.clearcoat,
+    clearcoatRoughness:
+      desc.clearcoat_roughness ?? DEFAULT_PBR.clearcoatRoughness,
+    occlusion: desc.occlusion ?? DEFAULT_PBR.occlusion,
+    normalScale: normalizeVec2(desc.normal_scale, DEFAULT_PBR.normalScale),
+    colorMapId: desc.color_map ?? undefined,
+    metalnessMapId: desc.metalness_map ?? undefined,
+    roughnessMapId: desc.roughness_map ?? undefined,
+    emissiveMapId: desc.emissive_map ?? undefined,
+    normalMapId: desc.normal_map ?? undefined,
+    occlusionMapId: desc.occlusion_map ?? undefined,
+    ormMapId: desc.orm_map ?? undefined,
+  };
+}
+
 export function resolveMaterialDesc(
   ref: string,
   library: MaterialLibrary,
@@ -169,14 +241,8 @@ export function resolveMaterialDesc(
   if (parsed.kind === "id") {
     const custom = library.get(parsed.value);
     if (custom) {
-      return {
-        id: custom.id,
-        desc: {
-          color: normalizeColor4(custom.color),
-          metalness: custom.metalness,
-          roughness: custom.roughness,
-        },
-      };
+      const { id: _id, ...rest } = custom;
+      return { id: custom.id, desc: rest };
     }
     warnings?.push(
       `unknown material url(#${parsed.value}) — falling back to default`
@@ -238,11 +304,10 @@ export function resolveAppearance(
   const opacity = parseOpacity(styles?.opacity);
   const ref = materialRef(styles);
   const { id, desc } = resolveMaterialDesc(ref, library, warnings);
-  const matColor = normalizeColor4(desc.color);
+  const scalars = materialScalars(desc);
   return {
-    color: composeColor(fill, matColor, opacity),
-    metalness: desc.metalness,
-    roughness: desc.roughness,
+    ...scalars,
+    color: composeColor(fill, scalars.color, opacity),
     materialId: id,
   };
 }
@@ -252,14 +317,87 @@ function srgbColor(r: number, g: number, b: number): THREE.Color {
   return new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
 }
 
+export type TextureLookup = {
+  get(id: string | null | undefined): THREE.Texture | null;
+};
+
+function pickMap(
+  textures: TextureLookup | undefined,
+  preferred: string | undefined,
+  ormFallback?: string | undefined
+): THREE.Texture | null {
+  if (!textures) return null;
+  if (preferred) {
+    const t = textures.get(preferred);
+    if (t) return t;
+  }
+  if (ormFallback) return textures.get(ormFallback);
+  return null;
+}
+
+/** Apply document texture maps onto a physical material (split channels beat orm). */
+export function applyAppearanceMaps(
+  mat: THREE.MeshPhysicalMaterial,
+  appearance: ResolvedAppearance,
+  textures?: TextureLookup
+): void {
+  if (!textures) return;
+  const colorMap = pickMap(textures, appearance.colorMapId);
+  if (colorMap) {
+    colorMap.colorSpace = THREE.SRGBColorSpace;
+    mat.map = colorMap;
+  }
+  const emissiveMap = pickMap(textures, appearance.emissiveMapId);
+  if (emissiveMap) {
+    emissiveMap.colorSpace = THREE.SRGBColorSpace;
+    mat.emissiveMap = emissiveMap;
+  }
+  const roughnessMap = pickMap(
+    textures,
+    appearance.roughnessMapId,
+    appearance.ormMapId
+  );
+  if (roughnessMap) {
+    roughnessMap.colorSpace = THREE.NoColorSpace;
+    mat.roughnessMap = roughnessMap;
+  }
+  const metalnessMap = pickMap(
+    textures,
+    appearance.metalnessMapId,
+    appearance.ormMapId
+  );
+  if (metalnessMap) {
+    metalnessMap.colorSpace = THREE.NoColorSpace;
+    mat.metalnessMap = metalnessMap;
+  }
+  const aoMap = pickMap(
+    textures,
+    appearance.occlusionMapId,
+    appearance.ormMapId
+  );
+  if (aoMap) {
+    aoMap.colorSpace = THREE.NoColorSpace;
+    mat.aoMap = aoMap;
+    mat.aoMapIntensity = appearance.occlusion;
+  }
+  const normalMap = pickMap(textures, appearance.normalMapId);
+  if (normalMap) {
+    normalMap.colorSpace = THREE.NoColorSpace;
+    mat.normalMap = normalMap;
+    mat.normalScale.set(appearance.normalScale[0], appearance.normalScale[1]);
+  }
+  mat.needsUpdate = true;
+}
+
 export function toThreeMaterial(
   appearance: ResolvedAppearance,
   mode: string,
-  opts: { vertexColors?: boolean } = {}
+  opts: { vertexColors?: boolean; textures?: TextureLookup } = {}
 ): THREE.Material {
   const [r, g, b, a] = appearance.color;
   const color = srgbColor(r, g, b);
-  const transparent = a < 1 - 1e-6;
+  const transmission = appearance.transmission ?? 0;
+  const transparent = a < 1 - 1e-6 || transmission > 1e-6;
   const vertexColors = !!opts.vertexColors;
 
   if (mode === "wireframe") {
@@ -273,16 +411,29 @@ export function toThreeMaterial(
     });
   }
 
-  return new THREE.MeshStandardMaterial({
+  const mat = new THREE.MeshPhysicalMaterial({
     color,
     metalness: appearance.metalness,
     roughness: appearance.roughness,
+    emissive: srgbColor(
+      appearance.emissive[0],
+      appearance.emissive[1],
+      appearance.emissive[2]
+    ),
+    emissiveIntensity: appearance.emissiveIntensity,
+    ior: appearance.ior,
+    transmission,
+    thickness: appearance.thickness,
+    clearcoat: appearance.clearcoat,
+    clearcoatRoughness: appearance.clearcoatRoughness,
     transparent,
     opacity: a,
     depthWrite: !transparent,
     vertexColors,
     side: THREE.DoubleSide,
   });
+  applyAppearanceMaps(mat, appearance, opts.textures ?? activeTextures());
+  return mat;
 }
 
 export function toThreeLineMaterial(

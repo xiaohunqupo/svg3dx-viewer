@@ -580,17 +580,31 @@ function mapShapeToPolyline3D(
 export function sectionToPolylines3D(
   sectionVal: Value | undefined,
   parentPose?: Partial<Pose>,
-  opts?: { circleSegs?: number; forceClosed?: boolean }
+  opts?: {
+    circleSegs?: number;
+    forceClosed?: boolean;
+    /** Section-local XY at identity; apply `s3dx:transform` only (extrude 0.2). */
+    identityFrame?: boolean;
+  }
 ): SectionPolyline3D[] {
   const map = asMap(sectionVal);
   if (!map) return [];
   const shapes = parseSectionShapes2D(sectionVal, opts?.circleSegs ?? 32);
   if (!shapes.length) return [];
-  const pose = resolvePose(map, parentPose);
+  const pose = opts?.identityFrame
+    ? { ...SECTION_XY_POSE }
+    : resolvePose(map, parentPose);
+  const xf = opts?.identityFrame ? sectionTransformMatrix(map) : null;
   const forceClosed = !!opts?.forceClosed;
   const out: SectionPolyline3D[] = [];
   for (const s of shapes) {
-    const poly = mapShapeToPolyline3D(s, pose, forceClosed);
+    let poly = mapShapeToPolyline3D(s, pose, forceClosed);
+    if (poly && xf) {
+      poly = {
+        ...poly,
+        points: poly.points.map((p) => p.clone().applyMatrix4(xf)),
+      };
+    }
     if (poly) out.push(poly);
   }
   return out;
@@ -701,7 +715,11 @@ export function sectionToRevolvePolylines3D(
 export function sectionToPolyline3D(
   sectionVal: Value | undefined,
   parentPose?: Partial<Pose>,
-  opts?: { circleSegs?: number; forceClosed?: boolean }
+  opts?: {
+    circleSegs?: number;
+    forceClosed?: boolean;
+    identityFrame?: boolean;
+  }
 ): SectionPolyline3D | null {
   return sectionToPolylines3D(sectionVal, parentPose, opts)[0] ?? null;
 }
@@ -717,11 +735,13 @@ export function shapeAllowsRevolveCaps(tag: string, closed: boolean): boolean {
 export function sectionToRing3D(
   sectionVal: Value | undefined,
   parentPose?: Partial<Pose>,
-  circleSegs = 32
+  circleSegs = 32,
+  opts?: { identityFrame?: boolean }
 ): THREE.Vector3[] | null {
   const poly = sectionToPolyline3D(sectionVal, parentPose, {
     circleSegs,
     forceClosed: true,
+    identityFrame: opts?.identityFrame,
   });
   if (!poly || poly.points.length < 3) return null;
   return poly.points;

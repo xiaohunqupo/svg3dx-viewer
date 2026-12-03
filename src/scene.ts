@@ -12,6 +12,7 @@ import {
   SVG3DX_GLTF_INSTANCE,
   type GltfAssetUrlMap,
 } from "./gltf.js";
+import { TextureRuntime, withTextureLookup } from "./textures.js";
 import type {
   EvaluationResult,
   GeometryInstruction,
@@ -64,6 +65,8 @@ export class Svg3dxViewer {
   includeDefsWorld = false;
   /** Optional host hooks for instruction → Object3D construction. */
   buildHooks: SceneBuildHooks = {};
+  /** Document texture runtime (procedural bake + external image load). */
+  readonly textures = new TextureRuntime();
   private progressive: ProgressiveBindState | null = null;
 
   constructor(scene?: THREE.Scene) {
@@ -74,6 +77,7 @@ export class Svg3dxViewer {
   }
 
   clear(): void {
+    this.textures.syncFromDescs([]);
     while (this.root.children.length) {
       const child = this.root.children[0];
       this.root.remove(child);
@@ -88,12 +92,16 @@ export class Svg3dxViewer {
    * again in `finishProgressiveBind` with the final EvaluationResult.
    */
   beginProgressiveBind(
-    meta: Pick<EvaluationResult, "models" | "materials" | "warnings"> & {
+    meta: Pick<
+      EvaluationResult,
+      "models" | "materials" | "textures" | "warnings"
+    > & {
       active_model?: string | null;
     },
     modeOverride?: string
   ): void {
     this.clear();
+    this.textures.syncFromDescs(meta.textures);
     for (const w of meta.warnings ?? []) {
       console.warn("[svg3dx-viewer]", w);
     }
@@ -101,6 +109,7 @@ export class Svg3dxViewer {
       instructions: [] as GeometryInstruction[],
       models: meta.models ?? [],
       materials: meta.materials,
+      textures: meta.textures,
       active_model: meta.active_model ?? null,
       warnings: meta.warnings ?? [],
     } satisfies EvaluationResult;
@@ -132,6 +141,7 @@ export class Svg3dxViewer {
     }
 
     const { model, mode, library } = state;
+    withTextureLookup(this.textures, () => {
     if (model && model.uses.length > 0) {
       for (let i = 0; i < model.uses.length; i++) {
         const use = model.uses[i]!;
@@ -178,6 +188,7 @@ export class Svg3dxViewer {
         }
       }
     }
+    });
   }
 
   /**
@@ -207,6 +218,7 @@ export class Svg3dxViewer {
       } else {
         state.model = resolveActiveModel(result);
         state.library = materialLibraryFromResult(result.materials);
+        this.textures.syncFromDescs(result.textures);
         if (modeOverride) state.mode = modeOverride;
         else if (state.model?.mode) state.mode = state.model.mode;
         for (const inst of result.instructions) {
@@ -220,36 +232,40 @@ export class Svg3dxViewer {
       throw new Error("finishProgressiveBind requires beginProgressiveBind or result");
     }
 
-    if (this.includeDefsWorld && state.model && state.model.uses.length > 0) {
-      for (const [id, src] of state.groupsById) {
-        const obj = buildThreeObject(
-          src,
-          state.mode,
-          `defs:${id}`,
-          state.library,
-          this.buildHooks
-        );
-        if (!obj) continue;
-        obj.name = `defs-world:${id}`;
-        obj.visible = false;
-        obj.userData.defsWorld = id;
-        this.root.add(obj);
+    this.textures.setDocumentContext({ documentBaseUrl, assetUrls });
+
+    await withTextureLookup(this.textures, async () => {
+      if (this.includeDefsWorld && state.model && state.model.uses.length > 0) {
+        for (const [id, src] of state.groupsById) {
+          const obj = buildThreeObject(
+            src,
+            state.mode,
+            `defs:${id}`,
+            state.library,
+            this.buildHooks
+          );
+          if (!obj) continue;
+          obj.name = `defs-world:${id}`;
+          obj.visible = false;
+          obj.userData.defsWorld = id;
+          this.root.add(obj);
+        }
       }
-    }
 
-    if (svgText) {
-      const svg2d = buildSvg2dObjects(svgText);
-      if (svg2d) this.root.add(svg2d);
-    }
+      if (svgText) {
+        const svg2d = buildSvg2dObjects(svgText);
+        if (svg2d) this.root.add(svg2d);
+      }
 
-    await hydrateGltfPlaceholders(
-      this.root,
-      documentBaseUrl,
-      state.library,
-      assetUrls,
-      { afterInstance: this.buildHooks.afterGltfHydrated }
-    );
-    recomputeBoolFallbacks(this.root, state.mode, state.library);
+      await hydrateGltfPlaceholders(
+        this.root,
+        documentBaseUrl,
+        state.library,
+        assetUrls,
+        { afterInstance: this.buildHooks.afterGltfHydrated }
+      );
+      recomputeBoolFallbacks(this.root, state.mode, state.library);
+    });
     this.progressive = null;
   }
 
@@ -289,6 +305,7 @@ export class Svg3dxViewer {
     const model = resolveActiveModel(result);
     const mode = modeOverride ?? model?.mode ?? "solid";
     const library = materialLibraryFromResult(result.materials);
+    this.textures.syncFromDescs(result.textures);
     const groupsById = new Map<string, GeometryInstruction>();
     for (const inst of result.instructions) {
       if (inst.type === "group" && inst.id) {
@@ -312,66 +329,68 @@ export class Svg3dxViewer {
       removeRootByGroupId(this.root, groupId);
     }
 
-    if (model && model.uses.length > 0) {
-      for (let i = 0; i < model.uses.length; i++) {
-        const use = model.uses[i]!;
-        if (!use.group_id || !touchGroups.has(use.group_id)) continue;
-        const src = groupsById.get(use.group_id);
-        if (!src) continue;
-        const obj = buildThreeObject(
-          src,
-          mode,
-          `defs:${use.group_id}`,
-          library,
-          this.buildHooks
-        );
-        if (!obj) continue;
-        obj.name = `use:${use.group_id}`;
-        remapAsModelUse(obj, `model:${model.id}.${i}`, use.group_id);
-        if (use.transform?.m?.length) {
-          obj.applyMatrix4(mat4x3ToMatrix4(use.transform.m));
+    withTextureLookup(this.textures, () => {
+      if (model && model.uses.length > 0) {
+        for (let i = 0; i < model.uses.length; i++) {
+          const use = model.uses[i]!;
+          if (!use.group_id || !touchGroups.has(use.group_id)) continue;
+          const src = groupsById.get(use.group_id);
+          if (!src) continue;
+          const obj = buildThreeObject(
+            src,
+            mode,
+            `defs:${use.group_id}`,
+            library,
+            this.buildHooks
+          );
+          if (!obj) continue;
+          obj.name = `use:${use.group_id}`;
+          remapAsModelUse(obj, `model:${model.id}.${i}`, use.group_id);
+          if (use.transform?.m?.length) {
+            obj.applyMatrix4(mat4x3ToMatrix4(use.transform.m));
+          }
+          obj.userData.svg3dxGroupId = use.group_id;
+          this.root.add(obj);
         }
-        obj.userData.svg3dxGroupId = use.group_id;
-        this.root.add(obj);
+      } else {
+        for (const groupId of touchGroups) {
+          const src = groupsById.get(groupId);
+          if (!src) continue;
+          const obj = buildThreeObject(
+            src,
+            mode,
+            `defs:${groupId}`,
+            library,
+            this.buildHooks
+          );
+          if (!obj) continue;
+          obj.userData.svg3dxGroupId = groupId;
+          this.root.add(obj);
+        }
       }
-    } else {
-      for (const groupId of touchGroups) {
-        const src = groupsById.get(groupId);
-        if (!src) continue;
-        const obj = buildThreeObject(
-          src,
-          mode,
-          `defs:${groupId}`,
-          library,
-          this.buildHooks
-        );
-        if (!obj) continue;
-        obj.userData.svg3dxGroupId = groupId;
-        this.root.add(obj);
-      }
-    }
 
-    // `removeRootByGroupId` also drops defs-world clones. Restore them for
-    // touched groups (incl. on-demand extraDefs) so Studio 定义集 picks stay
-    // visible after incremental setExtraDefs — matching finishProgressiveBind.
-    if (this.includeDefsWorld && model && model.uses.length > 0) {
-      for (const groupId of touchGroups) {
-        const src = groupsById.get(groupId);
-        if (!src) continue;
-        const obj = buildThreeObject(
-          src,
-          mode,
-          `defs:${groupId}`,
-          library,
-          this.buildHooks
-        );
-        if (!obj) continue;
-        obj.name = `defs-world:${groupId}`;
-        obj.visible = false;
-        obj.userData.defsWorld = groupId;
-        this.root.add(obj);
+      // `removeRootByGroupId` also drops defs-world clones. Restore them for
+      // touched groups (incl. on-demand extraDefs) so Studio 定义集 picks stay
+      // visible after incremental setExtraDefs — matching finishProgressiveBind.
+      if (this.includeDefsWorld && model && model.uses.length > 0) {
+        for (const groupId of touchGroups) {
+          const src = groupsById.get(groupId);
+          if (!src) continue;
+          const obj = buildThreeObject(
+            src,
+            mode,
+            `defs:${groupId}`,
+            library,
+            this.buildHooks
+          );
+          if (!obj) continue;
+          obj.name = `defs-world:${groupId}`;
+          obj.visible = false;
+          obj.userData.defsWorld = groupId;
+          this.root.add(obj);
+        }
       }
-    }
+    });
     return true;
   }
 

@@ -11,6 +11,15 @@ function num(v: Value | undefined, fallback = 0): number {
   return typeof v === "number" ? v : fallback;
 }
 
+function hasParam(params: Record<string, Value>, name: string): boolean {
+  if (name in params) return true;
+  const lower = name.toLowerCase();
+  for (const k of Object.keys(params)) {
+    if (k.toLowerCase() === lower) return true;
+  }
+  return false;
+}
+
 function vec3(
   v: Value | undefined,
   fallback?: [number, number, number]
@@ -61,11 +70,19 @@ export function sampleArc(
   arc: Record<string, Value>,
   segs = 32
 ): THREE.Vector3[] | null {
-  const center = vec3(arc.center);
-  const normal = vec3(arc.normal, [0, 0, 1]);
+  const legacyPlane =
+    hasParam(arc, "center") ||
+    hasParam(arc, "normal") ||
+    hasParam(arc, "xDir");
+  const center = legacyPlane
+    ? vec3(arc.center, [0, 0, 0])
+    : new THREE.Vector3(0, 0, 0);
+  const normal = legacyPlane
+    ? vec3(arc.normal, [0, 0, 1])
+    : new THREE.Vector3(0, 0, 1);
   if (!center || !normal) return null;
 
-  const xDir = vec3(arc.xDir);
+  const xDir = legacyPlane ? vec3(arc.xDir) : null;
   const frame = arcFrame(center, normal, xDir);
   let radius = num(arc.radius, NaN);
   let startAngle = (num(arc.startAngle) * Math.PI) / 180;

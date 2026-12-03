@@ -7,6 +7,8 @@ export interface EvaluationResult {
   models: ModelDesc[];
   /** Document-defined materials from `<s3dx:materials>` (built-ins are host-side). */
   materials?: MaterialDesc[];
+  /** Document-defined textures from `<s3dx:textures>`. */
+  textures?: TextureDesc[];
   active_model: string | null;
   warnings: string[];
   /** SMIL-shaped animation descriptors (draft 0.2 §10). */
@@ -56,6 +58,36 @@ export interface MaterialDesc {
   color: [number, number, number, number] | number[];
   metalness: number;
   roughness: number;
+  emissive?: [number, number, number] | number[];
+  emissive_intensity?: number;
+  ior?: number;
+  transmission?: number;
+  thickness?: number;
+  clearcoat?: number;
+  clearcoat_roughness?: number;
+  occlusion?: number;
+  normal_scale?: [number, number] | number[];
+  color_map?: string | null;
+  metalness_map?: string | null;
+  roughness_map?: string | null;
+  emissive_map?: string | null;
+  normal_map?: string | null;
+  occlusion_map?: string | null;
+  orm_map?: string | null;
+}
+
+export interface TextureDesc {
+  id: string;
+  fn_name: string;
+  href?: string | null;
+  resolution?: number;
+  wrap?: string;
+  offset?: [number, number] | number[];
+  repeat?: [number, number] | number[];
+  rotation?: number;
+  color_space?: string | null;
+  params?: Record<string, string>;
+  valid?: boolean;
 }
 
 export interface ModelDesc {
@@ -100,3 +132,4 @@ export type GeometryInstruction =
       /** Present when evaluation retained a skipped condition branch. */
       inactive?: boolean;
     };
+

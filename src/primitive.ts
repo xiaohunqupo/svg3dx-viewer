@@ -45,6 +45,40 @@ function param(
   return undefined;
 }
 
+/** Param present in the instruction map (0.1 dual-read heuristic). */
+function hasParam(params: Record<string, Value>, name: string): boolean {
+  if (name in params) return true;
+  const lower = name.toLowerCase();
+  for (const k of Object.keys(params)) {
+    if (k.toLowerCase() === lower) return true;
+  }
+  return false;
+}
+
+/** Shift Z-up solid so bottom face sits at z=0 (geometry centered on axis). */
+function settleZBottomAtOrigin(geometry: THREE.BufferGeometry, height: number): void {
+  geometry.translate(0, 0, height / 2);
+}
+
+/** Cylinder/cone along +Z with bottom at origin (Three.js Y-up source). */
+function buildZAxisCylinderGeometry(
+  radiusBottom: number,
+  radiusTop: number,
+  height: number,
+  radialSegments = 32
+): THREE.BufferGeometry {
+  const h = Math.max(height, 1e-6);
+  const geometry = new THREE.CylinderGeometry(
+    radiusTop,
+    radiusBottom,
+    h,
+    radialSegments
+  );
+  geometry.rotateX(Math.PI / 2);
+  settleZBottomAtOrigin(geometry, h);
+  return geometry;
+}
+
 function vec3(
   v: Value | undefined,
   fallback: [number, number, number] = [0, 0, 0]
@@ -250,12 +284,17 @@ export function buildPrimitive(
 
   switch (kind) {
     case "box": {
-      // Spec: length / width / height along lengthVec × widthVec frame.
       const l = num(param(params, "length"), 1);
       const w = num(param(params, "width"), 1);
       const h = num(param(params, "height"), 1);
-      geometry = new THREE.BoxGeometry(l, w, h);
-      // BoxGeometry is XYZ-centered; host transform owns placement.
+      if (hasParam(params, "lengthVec") || hasParam(params, "widthVec")) {
+        const lengthDir = vec3(param(params, "lengthVec"), [1, 0, 0]);
+        const widthDir = vec3(param(params, "widthVec"), [0, 1, 0]);
+        geometry = bakeBoxInLengthWidthFrame(l, w, h, lengthDir, widthDir);
+      } else {
+        geometry = new THREE.BoxGeometry(l, w, h);
+        geometry.translate(l / 2, w / 2, h / 2);
+      }
       break;
     }
     case "sphere": {
@@ -264,17 +303,27 @@ export function buildPrimitive(
       // near-uniform so the silhouette stays round from every angle.
       // CSG (three-bvh-csg @ three-mesh-bvh 0.9.18) stays watertight.
       geometry = new THREE.IcosahedronGeometry(r, 9);
-      const center = vec3(param(params, "center"));
-      geometry.translate(center.x, center.y, center.z);
+      if (hasParam(params, "center")) {
+        const center = vec3(param(params, "center"));
+        geometry.translate(center.x, center.y, center.z);
+      }
       break;
     }
     case "cylinder": {
       const d = num(param(params, "diameter"), 1);
-      const bottom = vec3(param(params, "bottomCenterPt"));
-      const top = vec3(param(params, "topCenterPt"), [0, 0, 1]);
-      const height = bottom.distanceTo(top) || 1;
-      geometry = new THREE.CylinderGeometry(d / 2, d / 2, height, 32);
-      alignAxisY(geometry, bottom, top);
+      if (
+        hasParam(params, "bottomCenterPt") ||
+        hasParam(params, "topCenterPt")
+      ) {
+        const bottom = vec3(param(params, "bottomCenterPt"));
+        const top = vec3(param(params, "topCenterPt"), [0, 0, 1]);
+        const height = bottom.distanceTo(top) || 1;
+        geometry = new THREE.CylinderGeometry(d / 2, d / 2, height, 32);
+        alignAxisY(geometry, bottom, top);
+      } else {
+        const height = num(param(params, "height"), 1);
+        geometry = buildZAxisCylinderGeometry(d / 2, d / 2, height);
+      }
       break;
     }
     case "sector-cylinder":
@@ -282,35 +331,49 @@ export function buildPrimitive(
       // Spec: `sector-cylinder` (OCC MakeCylinder(r, h, angle)).
       // `cutcylinder` is a legacy alias. θ=0 at +X, CCW about axis.
       const d = num(param(params, "diameter"), 1);
-      const bottom = vec3(param(params, "bottomCenterPt"));
-      const top = vec3(param(params, "topCenterPt"), [0, 0, 1]);
       const angleDeg = THREE.MathUtils.clamp(
         num(param(params, "angle"), 360),
         0,
         360
       );
-      const height = bottom.distanceTo(top) || 1;
-      geometry = buildSectorCylinderGeometry(d / 2, height, angleDeg);
-      alignAxisZ(geometry, bottom, top);
+      if (
+        hasParam(params, "bottomCenterPt") ||
+        hasParam(params, "topCenterPt")
+      ) {
+        const bottom = vec3(param(params, "bottomCenterPt"));
+        const top = vec3(param(params, "topCenterPt"), [0, 0, 1]);
+        const height = bottom.distanceTo(top) || 1;
+        geometry = buildSectorCylinderGeometry(d / 2, height, angleDeg);
+        alignAxisZ(geometry, bottom, top);
+      } else {
+        const height = num(param(params, "height"), 1);
+        geometry = buildSectorCylinderGeometry(d / 2, height, angleDeg);
+        settleZBottomAtOrigin(geometry, Math.max(height, 1e-6));
+      }
       break;
     }
     case "cone": {
       const bottomD = num(param(params, "bottomDiameter"), 1);
       const topD = num(param(params, "topDiameter"), 0);
-      const bottom = vec3(param(params, "bottomCenterPt"));
-      const top = vec3(param(params, "topCenterPt"), [0, 0, 1]);
-      const height = bottom.distanceTo(top) || 1;
-      // THREE CylinderGeometry(radiusTop, radiusBottom, height) — swap to match bottom→top
-      geometry = new THREE.CylinderGeometry(topD / 2, bottomD / 2, height, 32);
-      alignAxisY(geometry, bottom, top);
+      if (
+        hasParam(params, "bottomCenterPt") ||
+        hasParam(params, "topCenterPt")
+      ) {
+        const bottom = vec3(param(params, "bottomCenterPt"));
+        const top = vec3(param(params, "topCenterPt"), [0, 0, 1]);
+        const height = bottom.distanceTo(top) || 1;
+        geometry = new THREE.CylinderGeometry(topD / 2, bottomD / 2, height, 32);
+        alignAxisY(geometry, bottom, top);
+      } else {
+        const height = num(param(params, "height"), 1);
+        geometry = buildZAxisCylinderGeometry(bottomD / 2, topD / 2, height);
+      }
       break;
     }
     case "torus": {
       const d1 = num(param(params, "diameter1"), 1);
       const d2 = num(param(params, "diameter2"), 0.2);
       const angleDeg = num(param(params, "angle"), 360);
-      const center = vec3(param(params, "torusCenterPt"));
-      const normal = vec3(param(params, "normal"), [0, 0, 1]).normalize();
       geometry = new THREE.TorusGeometry(
         d1 / 2,
         d2 / 2,
@@ -318,13 +381,16 @@ export function buildPrimitive(
         48,
         (angleDeg * Math.PI) / 180
       );
-      // TorusGeometry lies in XY; rotate so local Z aligns with Normal
-      const quat = new THREE.Quaternion().setFromUnitVectors(
-        new THREE.Vector3(0, 0, 1),
-        normal
-      );
-      geometry.applyQuaternion(quat);
-      geometry.translate(center.x, center.y, center.z);
+      if (hasParam(params, "torusCenterPt") || hasParam(params, "normal")) {
+        const center = vec3(param(params, "torusCenterPt"));
+        const normal = vec3(param(params, "normal"), [0, 0, 1]).normalize();
+        const quat = new THREE.Quaternion().setFromUnitVectors(
+          new THREE.Vector3(0, 0, 1),
+          normal
+        );
+        geometry.applyQuaternion(quat);
+        geometry.translate(center.x, center.y, center.z);
+      }
       break;
     }
     case "wedge": {
@@ -334,8 +400,12 @@ export function buildPrimitive(
       const w = Math.max(num(param(params, "width"), 1), 1e-6);
       const h = Math.max(num(param(params, "height"), 1), 1e-6);
       const topL = THREE.MathUtils.clamp(num(param(params, "topLength"), 0), 0, l);
-      const lengthDir = vec3(param(params, "lengthVec"), [1, 0, 0]);
-      const widthDir = vec3(param(params, "widthVec"), [0, 1, 0]);
+      const lengthDir = hasParam(params, "lengthVec")
+        ? vec3(param(params, "lengthVec"), [1, 0, 0])
+        : new THREE.Vector3(1, 0, 0);
+      const widthDir = hasParam(params, "widthVec")
+        ? vec3(param(params, "widthVec"), [0, 1, 0])
+        : new THREE.Vector3(0, 1, 0);
       geometry = buildWedgeGeometry(l, w, h, topL, lengthDir, widthDir);
       break;
     }
@@ -347,14 +417,20 @@ export function buildPrimitive(
       const topWRaw = param(params, "topWidth");
       const topW =
         topWRaw === undefined ? topL : Math.max(num(topWRaw, topL), 0);
+      const lengthDir = hasParam(params, "lengthVec")
+        ? vec3(param(params, "lengthVec"), [1, 0, 0])
+        : new THREE.Vector3(1, 0, 0);
+      const widthDir = hasParam(params, "widthVec")
+        ? vec3(param(params, "widthVec"), [0, 1, 0])
+        : new THREE.Vector3(0, 1, 0);
       geometry = buildPyramidGeometry(
         l,
         w,
         h,
         topL,
         topW,
-        vec3(param(params, "lengthVec"), [1, 0, 0]),
-        vec3(param(params, "widthVec"), [0, 1, 0])
+        lengthDir,
+        widthDir
       );
       if (!geometry) return null;
       break;
@@ -363,20 +439,14 @@ export function buildPrimitive(
       geometry = buildPrismGeometry(
         param(params, "points"),
         num(param(params, "height"), 1),
-        param(params, "normal")
+        hasParam(params, "normal") ? param(params, "normal") : undefined
       );
       if (!geometry) return null;
       break;
     }
     case "point": {
-      // Positioning points are not drawn by the viewer (no mesh). Hosts such as
-      // the Studio editor may attach billboard markers in `afterObjectBuilt`.
-      const at = vec3(param(params, "at"));
-      const g = new THREE.Group();
-      g.name = "point";
-      g.position.set(at.x, at.y, at.z);
-      g.applyMatrix4(mat4x3ToMatrix4(transform));
-      return g;
+      // Positioning points are not drawn by the viewer (no mesh).
+      return null;
     }
     case "line": {
       geometry = buildLineGeometry(param(params, "from"), param(params, "to"));
@@ -395,18 +465,11 @@ export function buildPrimitive(
     }
     case "extrude":
     case "polylinestretch": {
-      {
-        const origin = vec3(param(params, "origin"), [0, 0, 0]);
-        const normal = vec3(param(params, "normal"), [0, 0, 1]);
-        const xDir = vec3(param(params, "xDir"), [1, 0, 0]);
-        const dirVal = param(params, "dir") ?? param(params, "normal");
-        geometry = buildExtrudeGeometry(
-          param(params, "section"),
-          dirVal,
-          num(param(params, "length"), 1),
-          { origin, normal, xDir }
-        );
-      }
+      geometry = buildExtrudeGeometry(
+        param(params, "section"),
+        param(params, "dir"),
+        num(param(params, "length"), 1)
+      );
       if (!geometry) return null;
       break;
     }
@@ -482,6 +545,32 @@ export function buildPrimitive(
 
   const hasVertexColors = !!geometry.getAttribute("color");
   return meshFromGeometry(geometry, transform, mode, styles, library, hasVertexColors);
+}
+
+/** Box corner at local origin; optional non-axis-aligned frame (0.1). */
+function bakeBoxInLengthWidthFrame(
+  length: number,
+  width: number,
+  height: number,
+  lengthVec: THREE.Vector3,
+  widthVec: THREE.Vector3
+): THREE.BufferGeometry {
+  const geometry = new THREE.BoxGeometry(length, width, height);
+  geometry.translate(length / 2, width / 2, height / 2);
+
+  const xAxis = lengthVec.clone().normalize();
+  if (xAxis.lengthSq() < 1e-12) xAxis.set(1, 0, 0);
+  let yAxis = widthVec.clone();
+  yAxis.addScaledVector(xAxis, -yAxis.dot(xAxis));
+  if (yAxis.lengthSq() < 1e-12) {
+    yAxis = new THREE.Vector3(0, 1, 0);
+    yAxis.addScaledVector(xAxis, -yAxis.dot(xAxis));
+  }
+  yAxis.normalize();
+  const zAxis = new THREE.Vector3().crossVectors(xAxis, yAxis).normalize();
+  const m = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis);
+  geometry.applyMatrix4(m);
+  return geometry;
 }
 
 /**

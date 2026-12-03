@@ -37,6 +37,7 @@ declare module "svg3dx-ffi-wasm" {
     finishProgressive(): unknown;
     progressiveModels(): unknown;
     progressiveMaterials(): unknown;
+    progressiveTextures(): unknown;
     progressiveWarnings(): unknown;
     progressiveTotalHint(): number | undefined;
     setParams(params_json: string): unknown;

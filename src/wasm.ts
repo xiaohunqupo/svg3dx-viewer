@@ -13,6 +13,7 @@ type WasmSession = {
   finishProgressive(): unknown;
   progressiveModels(): unknown;
   progressiveMaterials(): unknown;
+  progressiveTextures(): unknown;
   progressiveWarnings(): unknown;
   progressiveTotalHint(): number | undefined;
   setParams(params_json: string): unknown;
@@ -222,6 +223,11 @@ export class DocumentEvalSession {
   progressiveMaterials(): import("./types.js").MaterialDesc[] {
     return (reviveMaps(this.inner.progressiveMaterials()) ??
       []) as import("./types.js").MaterialDesc[];
+  }
+
+  progressiveTextures(): import("./types.js").TextureDesc[] {
+    return (reviveMaps(this.inner.progressiveTextures()) ??
+      []) as import("./types.js").TextureDesc[];
   }
 
   progressiveWarnings(): string[] {

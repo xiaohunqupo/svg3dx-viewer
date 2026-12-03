@@ -5,6 +5,7 @@ export type {
   EvaluationResult,
   GeometryInstruction,
   MaterialDesc,
+  TextureDesc,
   ModelDesc,
   NodeChange,
   NodeChangeKind,
@@ -19,8 +20,14 @@ export {
   resolveAppearance,
   resolveMaterialDesc,
   toThreeMaterial,
+  applyAppearanceMaps,
 } from "./materials.js";
 export type { MaterialLibrary, ResolvedAppearance } from "./materials.js";
+export {
+  TextureRuntime,
+  textureLibraryFromResult,
+  withTextureLookup,
+} from "./textures.js";
 export type { ParamMap, ParseSvgOptions } from "./wasm.js";
 export type { ParamDesc } from "./params.js";
 export type { CreateViewerOptions, LoadPhase } from "./createViewer.js";
