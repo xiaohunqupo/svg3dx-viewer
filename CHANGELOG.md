@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-03
+
+Depends on `svg3dx-ffi-wasm@^0.2.4`.
+
+### Added
+
+- Document texture runtime (`textures.ts`): bake procedural `<s3dx:texture>` maps and load external images into Three.js materials
+- Draft 0.2 PBR material scalars / texture maps (emissive, transmission, ior, clearcoat, occlusion, normalScale, `*Map` / `ormMap`)
+- Host post-process controls: `setDepthOfField` (BokehPass) and `setFilmGrain` (optional document texture grain map)
+
 ## [0.2.4] - 2026-12-02
 
 Depends on `svg3dx-ffi-wasm@^0.2.3`.
@@ -67,6 +77,7 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.5]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.1...v0.2.2
