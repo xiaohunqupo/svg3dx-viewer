@@ -321,6 +321,9 @@ export type TextureLookup = {
   get(id: string | null | undefined): THREE.Texture | null;
 };
 
+/** Stored on MeshPhysicalMaterial so late-loaded image maps can rebind. */
+export const SVG3DX_APPEARANCE = "svg3dxAppearance";
+
 function pickMap(
   textures: TextureLookup | undefined,
   preferred: string | undefined,
@@ -389,6 +392,30 @@ export function applyAppearanceMaps(
   mat.needsUpdate = true;
 }
 
+/**
+ * Re-apply document maps onto materials that were built before async
+ * `fn=image` textures finished loading (preview awaits; scene bind used not to).
+ */
+export function rebindAppearanceMaps(
+  root: THREE.Object3D,
+  textures?: TextureLookup
+): void {
+  if (!textures) return;
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.material) return;
+    const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of list) {
+      if (!(mat instanceof THREE.MeshPhysicalMaterial)) continue;
+      const appearance = mat.userData?.[SVG3DX_APPEARANCE] as
+        | ResolvedAppearance
+        | undefined;
+      if (!appearance) continue;
+      applyAppearanceMaps(mat, appearance, textures);
+    }
+  });
+}
+
 export function toThreeMaterial(
   appearance: ResolvedAppearance,
   mode: string,
@@ -432,6 +459,7 @@ export function toThreeMaterial(
     vertexColors,
     side: THREE.DoubleSide,
   });
+  mat.userData[SVG3DX_APPEARANCE] = appearance;
   applyAppearanceMaps(mat, appearance, opts.textures ?? activeTextures());
   return mat;
 }

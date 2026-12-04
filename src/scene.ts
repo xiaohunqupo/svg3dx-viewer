@@ -4,7 +4,11 @@ import { buildThreeObject } from "./primitive.js";
 import { resolveActiveModel } from "./model.js";
 import { mat4x3ToMatrix4 } from "./transform.js";
 import { remapAsModelUse } from "./pick.js";
-import { materialLibraryFromResult } from "./materials.js";
+import {
+  materialLibraryFromResult,
+  rebindAppearanceMaps,
+  type MaterialLibrary,
+} from "./materials.js";
 import { buildSvg2dObjects } from "./svg2d.js";
 import { recomputeBoolFallbacks } from "./bool.js";
 import {
@@ -20,7 +24,6 @@ import type {
   NodeChange,
 } from "./types.js";
 import type { SceneBuildHooks } from "./sceneBuild.js";
-import type { MaterialLibrary } from "./materials.js";
 
 export type { SceneBuildHooks } from "./sceneBuild.js";
 
@@ -234,7 +237,13 @@ export class Svg3dxViewer {
 
     this.textures.setDocumentContext({ documentBaseUrl, assetUrls });
 
+    // Image maps start loading in syncFromDescs; wait before rebinding so
+    // solid meshes don't stay at fill×material.color (often pure white).
+    await this.textures.ensureAll();
+
     await withTextureLookup(this.textures, async () => {
+      rebindAppearanceMaps(this.root, this.textures);
+
       if (this.includeDefsWorld && state.model && state.model.uses.length > 0) {
         for (const [id, src] of state.groupsById) {
           const obj = buildThreeObject(
@@ -265,6 +274,8 @@ export class Svg3dxViewer {
         { afterInstance: this.buildHooks.afterGltfHydrated }
       );
       recomputeBoolFallbacks(this.root, state.mode, state.library);
+      // Bool rebuild may create new materials after maps were ready.
+      rebindAppearanceMaps(this.root, this.textures);
     });
     this.progressive = null;
   }

@@ -68,7 +68,10 @@ import {
   hydrateGltfPlaceholders,
   type GltfAssetUrlMap,
 } from "./gltf.js";
-import { materialLibraryFromResult } from "./materials.js";
+import {
+  materialLibraryFromResult,
+  rebindAppearanceMaps,
+} from "./materials.js";
 import { recomputeBoolFallbacks } from "./bool.js";
 
 export type LoadPhase =
@@ -650,7 +653,11 @@ export class EmbedViewer {
     this.viewer = new Svg3dxViewer(this.scene);
     // Texture aliasing (stripes at grazing angles) needs anisotropy; MSAA alone won't.
     this.viewer.textures.setAnisotropy(this.anisotropy);
-    this.viewer.textures.setOnUpdated(() => this.invalidate());
+    this.viewer.textures.setOnUpdated(() => {
+      // Incremental param edits / late image decode: re-attach maps then draw.
+      rebindAppearanceMaps(this.viewer.root, this.viewer.textures);
+      this.invalidate();
+    });
 
     const onParamPanelEdited = (p: ParamMap) => {
       // External host ParamPanel: full-map setParams (diff vs `:root` seeds).

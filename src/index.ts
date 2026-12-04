@@ -15,12 +15,14 @@ export type {
 export {
   BUILTIN_MATERIALS,
   DEFAULT_FILL,
+  SVG3DX_APPEARANCE,
   composeColor,
   materialLibraryFromResult,
   resolveAppearance,
   resolveMaterialDesc,
   toThreeMaterial,
   applyAppearanceMaps,
+  rebindAppearanceMaps,
 } from "./materials.js";
 export type { MaterialLibrary, ResolvedAppearance } from "./materials.js";
 export {

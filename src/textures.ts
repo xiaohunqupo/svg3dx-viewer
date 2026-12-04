@@ -482,6 +482,23 @@ export class TextureRuntime {
     }
   }
 
+  /**
+   * Wait until every library texture is in cache (procedural already sync;
+   * `fn=image` finishes loading). Safe after `setDocumentContext`.
+   */
+  async ensureAll(): Promise<void> {
+    const ids = [...this.library.keys()];
+    await Promise.all(
+      ids.map(async (id) => {
+        try {
+          await this.ensure(id);
+        } catch {
+          /* loadOne already falls back to white */
+        }
+      })
+    );
+  }
+
   private async loadOne(id: string): Promise<THREE.Texture> {
     const desc = this.library.get(id);
     if (!desc || desc.valid === false) {
