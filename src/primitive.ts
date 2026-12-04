@@ -298,7 +298,11 @@ export function buildPrimitive(
       break;
     }
     case "sphere": {
-      const r = num(param(params, "radius"), 1);
+      // radius is required (nsdef / spec §3.2.3). Recommended insert is
+      // default="50" — not a when-omitted evaluator value. Missing/invalid → skip.
+      if (!hasParam(params, "radius")) return null;
+      const r = num(param(params, "radius"), NaN);
+      if (!Number.isFinite(r) || r <= 0) return null;
       // Icosahedron detail 9 ≈ UV 32×32 triangle count, but edges are
       // near-uniform so the silhouette stays round from every angle.
       // CSG (three-bvh-csg @ three-mesh-bvh 0.9.18) stays watertight.
