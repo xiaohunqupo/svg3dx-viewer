@@ -4,9 +4,15 @@ import {
   detectViewerLocale,
   type ViewerLocale,
 } from "./chromeLocale.js";
+import type { QualityPreset } from "./gpuQuality.js";
 
 /** MSAA sample count for EffectComposer render targets. */
 export type AntialiasLevel = 0 | 2 | 4 | 8;
+
+/** Texture anisotropic filtering; 1 = off. */
+export type AnisotropyLevel = 1 | 2 | 4 | 8 | 16;
+
+export type { QualityPreset };
 
 export interface ViewerUiState {
   settingsButton: boolean;
@@ -15,7 +21,14 @@ export interface ViewerUiState {
   viewHelper: boolean;
   axesHelper: boolean;
   planeHelper: boolean;
+  /**
+   * GPU quality preset. `auto` / low / medium / high set AA+AF together;
+   * editing AA or AF switches this to `custom`.
+   */
+  quality: QualityPreset;
   antialias: AntialiasLevel;
+  /** Texture filtering for oblique / high-frequency maps (1 = off). */
+  anisotropy: AnisotropyLevel;
   /** Browser-native SVG pane (plain SVG only). */
   kernel: boolean;
   /** Three.js canvas (plain SVG only). */
@@ -27,10 +40,20 @@ export interface SettingsBarOptions {
   locale?: ViewerLocale;
   /** Show Kernel / svg3dx rows (plain SVG documents). */
   showDisplayModes?: boolean;
+  /** GPU max anisotropy; options above this are omitted. */
+  maxAnisotropy?: number;
   onChange?: (state: ViewerUiState) => void;
 }
 
 const AA_LEVELS: AntialiasLevel[] = [0, 2, 4, 8];
+const AF_LEVELS: AnisotropyLevel[] = [1, 2, 4, 8, 16];
+const QUALITY_PRESETS: QualityPreset[] = [
+  "auto",
+  "low",
+  "medium",
+  "high",
+  "custom",
+];
 
 /**
  * Top-left gear menu for overlay / helper / antialias visibility.
@@ -43,6 +66,8 @@ export class SettingsBar {
   private locale: ViewerLocale;
   private state: ViewerUiState;
   private showDisplayModes: boolean;
+  private maxAnisotropy: number;
+  private afLevels: AnisotropyLevel[];
   private onChange?: (state: ViewerUiState) => void;
   private open = false;
   private suppress = false;
@@ -54,6 +79,8 @@ export class SettingsBar {
     this.state = { ...options.initial };
     this.locale = options.locale ?? detectViewerLocale();
     this.showDisplayModes = options.showDisplayModes === true;
+    this.maxAnisotropy = Math.max(1, Math.floor(options.maxAnisotropy ?? 16));
+    this.afLevels = AF_LEVELS.filter((n) => n === 1 || n <= this.maxAnisotropy);
     this.onChange = options.onChange;
     ensureChromeStyles();
 
@@ -129,7 +156,9 @@ export class SettingsBar {
     this.appendToggle("axesHelper", "axesHelper");
     this.appendToggle("planeHelper", "planeHelper");
     this.appendSeparator();
+    this.appendQuality();
     this.appendAntialias();
+    this.appendAnisotropy();
     this.displayModeSection = document.createElement("div");
     this.displayModeSection.style.cssText =
       "display:none;flex-direction:column;gap:2px;";
@@ -227,6 +256,26 @@ export class SettingsBar {
     this.labelFor("planeHelper").textContent = s.planeHelper;
     this.labelFor("kernel").textContent = s.kernel;
     this.labelFor("svg3dx").textContent = s.svg3dx;
+    const qLabel = this.panel.querySelector(
+      ".svg3dx-settings-bar__quality-label"
+    ) as HTMLElement | null;
+    if (qLabel) qLabel.textContent = s.quality;
+    const qSelect = this.rows.get("quality") as HTMLSelectElement | undefined;
+    if (qSelect) {
+      for (const opt of Array.from(qSelect.options)) {
+        const v = opt.value as QualityPreset;
+        opt.textContent =
+          v === "auto"
+            ? s.qualityAuto
+            : v === "low"
+              ? s.qualityLow
+              : v === "medium"
+                ? s.qualityMedium
+                : v === "high"
+                  ? s.qualityHigh
+                  : s.qualityCustom;
+      }
+    }
     const aaLabel = this.panel.querySelector(
       ".svg3dx-settings-bar__aa-label"
     ) as HTMLElement | null;
@@ -236,6 +285,17 @@ export class SettingsBar {
       for (const opt of Array.from(aaSelect.options)) {
         const n = Number(opt.value) as AntialiasLevel;
         opt.textContent = n === 0 ? s.antialiasNone : s.antialiasNx(n);
+      }
+    }
+    const afLabel = this.panel.querySelector(
+      ".svg3dx-settings-bar__af-label"
+    ) as HTMLElement | null;
+    if (afLabel) afLabel.textContent = s.anisotropy;
+    const afSelect = this.rows.get("anisotropy") as HTMLSelectElement | undefined;
+    if (afSelect) {
+      for (const opt of Array.from(afSelect.options)) {
+        const n = Number(opt.value) as AnisotropyLevel;
+        opt.textContent = n <= 1 ? s.anisotropyOff : s.anisotropyNx(n);
       }
     }
   }
@@ -274,6 +334,40 @@ export class SettingsBar {
     this.rows.set(key, input);
   }
 
+  private appendQuality(): void {
+    const row = document.createElement("label");
+    row.className = "svg3dx-settings-bar__row";
+    row.style.cssText =
+      "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 10px;cursor:pointer;white-space:nowrap;";
+
+    const span = document.createElement("span");
+    span.className = "svg3dx-settings-bar__quality-label";
+
+    const select = document.createElement("select");
+    select.style.cssText = "max-width:5.5rem;padding:1px 4px;";
+    for (const preset of QUALITY_PRESETS) {
+      const opt = document.createElement("option");
+      opt.value = preset;
+      opt.textContent = preset;
+      select.appendChild(opt);
+    }
+    const initial = QUALITY_PRESETS.includes(this.state.quality)
+      ? this.state.quality
+      : "auto";
+    this.state.quality = initial;
+    select.value = initial;
+    select.addEventListener("change", () => {
+      if (this.suppress) return;
+      const v = select.value as QualityPreset;
+      this.state.quality = QUALITY_PRESETS.includes(v) ? v : "auto";
+      this.emit();
+    });
+
+    row.append(span, select);
+    this.panel.appendChild(row);
+    this.rows.set("quality", select);
+  }
+
   private appendAntialias(): void {
     const row = document.createElement("label");
     row.className = "svg3dx-settings-bar__row";
@@ -296,12 +390,56 @@ export class SettingsBar {
       if (this.suppress) return;
       const n = Number(select.value) as AntialiasLevel;
       this.state.antialias = AA_LEVELS.includes(n) ? n : 0;
+      this.markQualityCustom();
       this.emit();
     });
 
     row.append(span, select);
     this.panel.appendChild(row);
     this.rows.set("antialias", select);
+  }
+
+  private appendAnisotropy(): void {
+    const row = document.createElement("label");
+    row.className = "svg3dx-settings-bar__row";
+    row.style.cssText =
+      "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 10px;cursor:pointer;white-space:nowrap;";
+
+    const span = document.createElement("span");
+    span.className = "svg3dx-settings-bar__af-label";
+
+    const select = document.createElement("select");
+    select.style.cssText = "max-width:5.5rem;padding:1px 4px;";
+    for (const level of this.afLevels) {
+      const opt = document.createElement("option");
+      opt.value = String(level);
+      opt.textContent = String(level);
+      select.appendChild(opt);
+    }
+    const initial = this.afLevels.includes(this.state.anisotropy)
+      ? this.state.anisotropy
+      : (this.afLevels[this.afLevels.length - 1] ?? 1);
+    this.state.anisotropy = initial;
+    select.value = String(initial);
+    select.addEventListener("change", () => {
+      if (this.suppress) return;
+      const n = Number(select.value) as AnisotropyLevel;
+      this.state.anisotropy = this.afLevels.includes(n) ? n : 1;
+      this.markQualityCustom();
+      this.emit();
+    });
+
+    row.append(span, select);
+    this.panel.appendChild(row);
+    this.rows.set("anisotropy", select);
+  }
+
+  /** Hand-tuning AA/AF leaves the named GPU preset. */
+  private markQualityCustom(): void {
+    if (this.state.quality === "custom") return;
+    this.state.quality = "custom";
+    const qSelect = this.rows.get("quality") as HTMLSelectElement | undefined;
+    if (qSelect) qSelect.value = "custom";
   }
 
   private appendSeparator(): void {

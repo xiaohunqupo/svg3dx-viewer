@@ -130,6 +130,56 @@ function writeRgba(
   data[o + 3] = clampByte(c[3] * 255);
 }
 
+/** Hard binary patterns (stripes/checker/dots) — supersample while baking. */
+const BAKE_SUPERSAMPLE = 4;
+
+function samplePatternT(
+  fn: string,
+  u: number,
+  v: number,
+  scale: number,
+  axis: "u" | "v",
+  p: Record<string, string>
+): number {
+  if (fn === "noise") {
+    const seed = Number(p.seed ?? "0") || 0;
+    const octaves = Number(p.octaves ?? "1") || 1;
+    const persistence = Number(p.persistence ?? "0.5") || 0.5;
+    const lacunarity = Number(p.lacunarity ?? "2") || 2;
+    const contrast = Number(p.contrast ?? "1") || 1;
+    return applyContrast(
+      fbm(u * scale, v * scale, seed, octaves, persistence, lacunarity),
+      contrast
+    );
+  }
+  if (fn === "checker") {
+    const cx = Math.floor(u * scale);
+    const cy = Math.floor(v * scale);
+    return (cx + cy) % 2 === 0 ? 0 : 1;
+  }
+  if (fn === "stripes") {
+    const duty = Math.max(0, Math.min(1, Number(p.duty ?? "0.5") || 0.5));
+    const s = (axis === "v" ? v : u) * scale;
+    return s - Math.floor(s) < duty ? 0 : 1;
+  }
+  if (fn === "gradient") {
+    let g = axis === "v" ? v : u;
+    if ((p.ease ?? "linear").toLowerCase() === "smooth") {
+      g = g * g * (3 - 2 * g);
+    }
+    return g;
+  }
+  if (fn === "dots") {
+    const radius = Number(p.radius ?? "0.35") || 0.35;
+    const gx = u * scale;
+    const gy = v * scale;
+    const fx = gx - Math.floor(gx) - 0.5;
+    const fy = gy - Math.floor(gy) - 0.5;
+    return Math.hypot(fx, fy) <= radius ? 0 : 1;
+  }
+  return 1;
+}
+
 function bakeProcedural(
   desc: TextureDesc,
   library: TextureLibrary
@@ -196,44 +246,27 @@ function bakeProcedural(
     return data;
   }
 
+  // Binary patterns get bake-time supersampling so mipmaps start from soft edges
+  // instead of infinite-frequency hard steps (main source of stripe "jaggies").
+  const binary = fn === "checker" || fn === "stripes" || fn === "dots";
+  const ss = binary ? BAKE_SUPERSAMPLE : 1;
+  const invSs = 1 / ss;
+
   for (let y = 0; y < res; y++) {
     for (let x = 0; x < res; x++) {
-      const u = x / res;
-      const v = y / res;
       let t = 0;
-      if (fn === "noise") {
-        const seed = Number(p.seed ?? "0") || 0;
-        const octaves = Number(p.octaves ?? "1") || 1;
-        const persistence = Number(p.persistence ?? "0.5") || 0.5;
-        const lacunarity = Number(p.lacunarity ?? "2") || 2;
-        const contrast = Number(p.contrast ?? "1") || 1;
-        t = applyContrast(
-          fbm(u * scale, v * scale, seed, octaves, persistence, lacunarity),
-          contrast
-        );
-      } else if (fn === "checker") {
-        const cx = Math.floor(u * scale);
-        const cy = Math.floor(v * scale);
-        t = (cx + cy) % 2 === 0 ? 0 : 1;
-      } else if (fn === "stripes") {
-        const duty = Math.max(0, Math.min(1, Number(p.duty ?? "0.5") || 0.5));
-        const s = (axis === "v" ? v : u) * scale;
-        t = s - Math.floor(s) < duty ? 0 : 1;
-      } else if (fn === "gradient") {
-        let g = axis === "v" ? v : u;
-        if ((p.ease ?? "linear").toLowerCase() === "smooth") {
-          g = g * g * (3 - 2 * g);
-        }
-        t = g;
-      } else if (fn === "dots") {
-        const radius = Number(p.radius ?? "0.35") || 0.35;
-        const gx = u * scale;
-        const gy = v * scale;
-        const fx = gx - Math.floor(gx) - 0.5;
-        const fy = gy - Math.floor(gy) - 0.5;
-        t = Math.hypot(fx, fy) <= radius ? 0 : 1;
+      if (ss === 1) {
+        t = samplePatternT(fn, x / res, y / res, scale, axis, p);
       } else {
-        t = 1;
+        let acc = 0;
+        for (let sy = 0; sy < ss; sy++) {
+          for (let sx = 0; sx < ss; sx++) {
+            const u = (x + (sx + 0.5) * invSs) / res;
+            const v = (y + (sy + 0.5) * invSs) / res;
+            acc += samplePatternT(fn, u, v, scale, axis, p);
+          }
+        }
+        t = acc / (ss * ss);
       }
       const c =
         p.colorA || p.colorB
@@ -245,9 +278,21 @@ function bakeProcedural(
   return data;
 }
 
+/** Mipmaps + anisotropy — needed for oblique high-frequency maps (MSAA won't help). */
+function applyTextureFiltering(
+  tex: THREE.Texture,
+  anisotropy: number
+): void {
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = Math.max(1, anisotropy);
+}
+
 function applyTextureTransform(
   tex: THREE.Texture,
-  desc: TextureDesc
+  desc: TextureDesc,
+  anisotropy: number
 ): void {
   const wrap =
     desc.wrap === "clamp"
@@ -263,6 +308,7 @@ function applyTextureTransform(
   tex.repeat.set(Number(rep[0]) || 1, Number(rep[1]) || 1);
   tex.rotation = ((desc.rotation ?? 0) * Math.PI) / 180;
   tex.center.set(0.5, 0.5);
+  applyTextureFiltering(tex, anisotropy);
   tex.needsUpdate = true;
 }
 
@@ -312,6 +358,8 @@ export class TextureRuntime {
   private onUpdated?: () => void;
   /** Skip dispose/rebake when finishProgressive re-syncs the same library. */
   private fingerprint = "";
+  /** Active anisotropy for new maps / setAnisotropy; 1 = off until host configures. */
+  private anisotropy = 1;
 
   setDocumentContext(opts: {
     documentBaseUrl?: string;
@@ -323,6 +371,49 @@ export class TextureRuntime {
 
   setOnUpdated(cb: (() => void) | undefined): void {
     this.onUpdated = cb;
+  }
+
+  /**
+   * Enable anisotropic filtering for oblique / high-frequency maps.
+   * Prefer `Math.min(16, renderer.capabilities.getMaxAnisotropy())`.
+   * Re-pushes sampler state onto cached textures so settings switches take
+   * effect (Three.js only reapplies anisotropy when `needsUpdate` bumps).
+   */
+  setAnisotropy(level: number): void {
+    const next = Math.max(1, Math.floor(level) || 1);
+    const levelChanged = next !== this.anisotropy;
+    this.anisotropy = next;
+    let touched = false;
+    for (const tex of this.cache.values()) {
+      const needs =
+        levelChanged ||
+        tex.anisotropy !== next ||
+        tex.generateMipmaps !== true ||
+        tex.minFilter !== THREE.LinearMipmapLinearFilter ||
+        tex.magFilter !== THREE.LinearFilter;
+      applyTextureFiltering(tex, next);
+      if (needs) {
+        // Anisotropy is part of Three's GL texture cache key — must bump version.
+        tex.needsUpdate = true;
+        touched = true;
+      }
+    }
+    if (touched) this.onUpdated?.();
+  }
+
+  /** Current anisotropy level applied to new / existing maps. */
+  getAnisotropy(): number {
+    return this.anisotropy;
+  }
+
+  /**
+   * Force WebGL upload of cached textures (sampler changes need a version bump
+   * *and* an upload before the next composer pass samples them).
+   */
+  initAll(renderer: { initTexture: (texture: THREE.Texture) => void }): void {
+    for (const tex of this.cache.values()) {
+      renderer.initTexture(tex);
+    }
   }
 
   syncFromDescs(textures: TextureDesc[] | undefined | null): void {
@@ -360,7 +451,7 @@ export class TextureRuntime {
     );
     tex.needsUpdate = true;
     tex.flipY = false;
-    applyTextureTransform(tex, desc);
+    applyTextureTransform(tex, desc, this.anisotropy);
     if (fn === "normal-from-height" || desc.color_space === "linear") {
       tex.colorSpace = THREE.NoColorSpace;
     } else if (desc.color_space === "srgb") {
@@ -416,7 +507,7 @@ export class TextureRuntime {
         }
         const loader = new THREE.TextureLoader();
         const tex = await loader.loadAsync(url);
-        applyTextureTransform(tex, desc);
+        applyTextureTransform(tex, desc, this.anisotropy);
         if (desc.color_space === "srgb") {
           tex.colorSpace = THREE.SRGBColorSpace;
         } else if (desc.color_space === "linear") {

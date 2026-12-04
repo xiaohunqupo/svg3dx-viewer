@@ -35,8 +35,17 @@ export type { Svg3dxPickData } from "./pick.js";
 export type { DisplayModeState } from "./DisplayModeBar.js";
 export type {
   AntialiasLevel,
+  AnisotropyLevel,
+  QualityPreset,
   ViewerUiState,
 } from "./SettingsBar.js";
+export {
+  classifyGpuTier,
+  clampAnisotropy,
+  detectGpuQuality,
+  resolveQualityPreset,
+} from "./gpuQuality.js";
+export type { GpuTier, GpuQualityProfile } from "./gpuQuality.js";
 export type { FitCameraOptions, FitPose, SceneBuildHooks } from "./scene.js";
 export type { ViewerLocale, ChromeStrings } from "./chromeLocale.js";
 

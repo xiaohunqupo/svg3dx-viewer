@@ -23,8 +23,16 @@ import { DisplayModeBar, type DisplayModeState } from "./DisplayModeBar.js";
 import {
   SettingsBar,
   type AntialiasLevel,
+  type AnisotropyLevel,
+  type QualityPreset,
   type ViewerUiState,
 } from "./SettingsBar.js";
+import {
+  clampAnisotropy,
+  detectGpuQuality,
+  resolveQualityPreset,
+  type GpuQualityProfile,
+} from "./gpuQuality.js";
 import { ensureChromeStyles } from "./chromeStyles.js";
 import {
   detectViewerLocale,
@@ -163,10 +171,20 @@ export interface CreateViewerOptions {
   /** @deprecated Use `planeHelper`. */
   gridHelper?: boolean;
   /**
-   * MSAA sample count for the EffectComposer path: 0 | 2 | 4 | 8 (default 4).
-   * 0 disables antialiasing (including FXAA).
+   * Quality preset that picks MSAA + anisotropy from GPU tier.
+   * Default `auto`. Explicit `antialias` / `anisotropy` override the resolved values.
+   */
+  quality?: QualityPreset;
+  /**
+   * MSAA sample count for the EffectComposer path: 0 | 2 | 4 | 8.
+   * Default comes from `quality` (auto → GPU tier). 0 disables antialiasing.
    */
   antialias?: AntialiasLevel;
+  /**
+   * Texture anisotropic filtering: 1 | 2 | 4 | 8 | 16.
+   * Default comes from `quality` (auto → GPU tier). 1 disables anisotropy.
+   */
+  anisotropy?: AnisotropyLevel;
   /**
    * Base URL for resolving relative `s3dx:gltf` hrefs (and future assets).
    * Defaults to `window.location.href` when unset.
@@ -262,7 +280,11 @@ export class EmbedViewer {
     modelBar: boolean;
     paramsBar: boolean;
   };
+  private quality: QualityPreset = "auto";
   private antialias: AntialiasLevel = 4;
+  private anisotropy: AnisotropyLevel = 8;
+  private maxAnisotropy = 16;
+  private gpuProfile: GpuQualityProfile | null = null;
   private locale: ViewerLocale;
   private viewHelperClickEnabled = true;
   private raf = 0;
@@ -431,7 +453,30 @@ export class EmbedViewer {
     this.viewHelper.setLabels("X", "Y", "Z");
     this.viewHelper.adaptToBackground(this.scene.background as THREE.Color);
 
-    this.antialias = this.normalizeAntialias(options.antialias ?? 4);
+    this.gpuProfile = detectGpuQuality(this.renderer);
+    this.maxAnisotropy = this.gpuProfile.maxAnisotropy;
+    this.quality = this.normalizeQuality(options.quality ?? "auto");
+    // `custom` has no table row — fall back to auto tier for initial AA/AF.
+    const resolved = resolveQualityPreset(
+      this.quality === "custom" ? "auto" : this.quality,
+      this.gpuProfile
+    );
+    this.antialias = this.normalizeAntialias(
+      options.antialias ?? resolved.antialias
+    );
+    this.anisotropy = this.normalizeAnisotropy(
+      options.anisotropy ?? resolved.anisotropy
+    );
+    // Only mark custom when an explicit override actually differs from the preset.
+    if (
+      this.quality !== "custom" &&
+      ((options.antialias !== undefined &&
+        this.antialias !== resolved.antialias) ||
+        (options.anisotropy !== undefined &&
+          this.anisotropy !== resolved.anisotropy))
+    ) {
+      this.quality = "custom";
+    }
 
     // Selection outline — same stack as three.js `webgl_postprocessing_outline`.
     // MSAA on composer RTs (renderer.antialias alone does not apply through EffectComposer).
@@ -603,6 +648,9 @@ export class EmbedViewer {
     this.scene.add(this.axesHelper);
 
     this.viewer = new Svg3dxViewer(this.scene);
+    // Texture aliasing (stripes at grazing angles) needs anisotropy; MSAA alone won't.
+    this.viewer.textures.setAnisotropy(this.anisotropy);
+    this.viewer.textures.setOnUpdated(() => this.invalidate());
 
     const onParamPanelEdited = (p: ParamMap) => {
       // External host ParamPanel: full-map setParams (diff vs `:root` seeds).
@@ -662,6 +710,7 @@ export class EmbedViewer {
     this.settingsBar = wantSettingsBar
       ? new SettingsBar(this.leftChrome!, {
           locale: this.locale,
+          maxAnisotropy: this.maxAnisotropy,
           initial: {
             settingsButton: true,
             modelBar: showModelBar,
@@ -669,7 +718,9 @@ export class EmbedViewer {
             viewHelper: this.viewHelperVisible,
             axesHelper: this.axesHelperVisible,
             planeHelper: this.planeHelperVisible,
+            quality: this.quality,
             antialias: this.antialias,
+            anisotropy: this.anisotropy,
             kernel: this.displayModes.kernel,
             svg3dx: this.displayModes.svg3dx,
           },
@@ -1299,7 +1350,9 @@ export class EmbedViewer {
       viewHelper: this.viewHelperVisible,
       axesHelper: this.axesHelperVisible,
       planeHelper: this.planeHelperVisible,
+      quality: this.quality,
       antialias: this.antialias,
+      anisotropy: this.anisotropy,
       kernel: this.displayModes.kernel,
       svg3dx: this.displayModes.svg3dx,
     };
@@ -1308,7 +1361,21 @@ export class EmbedViewer {
   /** Update overlay / helper / antialias preferences (settings menu + host API). */
   setUiState(partial: Partial<ViewerUiState>): void {
     this.applyUiState({ ...this.getUiState(), ...partial });
-    this.settingsBar?.setState(partial);
+    // applyUiState may have expanded quality → AA/AF; sync the full result.
+    this.settingsBar?.setState(this.getUiState());
+  }
+
+  getQuality(): QualityPreset {
+    return this.quality;
+  }
+
+  setQuality(preset: QualityPreset): void {
+    this.setUiState({ quality: preset });
+  }
+
+  /** Last GPU probe used for `quality: "auto"` (null before renderer init). */
+  getGpuQuality(): GpuQualityProfile | null {
+    return this.gpuProfile;
   }
 
   getAntialias(): AntialiasLevel {
@@ -1317,6 +1384,14 @@ export class EmbedViewer {
 
   setAntialias(level: AntialiasLevel): void {
     this.setUiState({ antialias: level });
+  }
+
+  getAnisotropy(): AnisotropyLevel {
+    return this.anisotropy;
+  }
+
+  setAnisotropy(level: AnisotropyLevel): void {
+    this.setUiState({ anisotropy: level });
   }
 
   getLocale(): ViewerLocale {
@@ -1346,10 +1421,48 @@ export class EmbedViewer {
     this.modelBar?.setVisible(state.modelBar);
     this.paramsBar?.setVisible(state.paramsBar);
 
-    const aa = this.normalizeAntialias(state.antialias);
-    if (aa !== this.antialias) {
-      this.antialias = aa;
-      this.applyAntialiasSamples(aa);
+    let quality = this.normalizeQuality(state.quality);
+    const qualityChanged = quality !== this.quality;
+    let nextAa = this.normalizeAntialias(state.antialias);
+    let nextAf = this.normalizeAnisotropy(state.anisotropy);
+
+    // Named presets drive AA/AF; hand-editing either flips quality to custom.
+    // Resolve *before* aaChanged/afChanged so preset switches actually apply.
+    if (qualityChanged && quality !== "custom" && this.gpuProfile) {
+      const resolved = resolveQualityPreset(quality, this.gpuProfile);
+      nextAa = resolved.antialias;
+      nextAf = resolved.anisotropy;
+    } else if (
+      !qualityChanged &&
+      (nextAa !== this.antialias || nextAf !== this.anisotropy) &&
+      quality !== "custom"
+    ) {
+      // Host API tweaked AA/AF while still on auto/low/medium/high.
+      quality = "custom";
+    }
+
+    const aaChanged = nextAa !== this.antialias;
+    const afChanged = nextAf !== this.anisotropy;
+    this.quality = quality;
+
+    // Apply AF before AA resize so the following paint samples new anisotropy.
+    this.anisotropy = nextAf;
+    if (afChanged) {
+      this.viewer.textures.setAnisotropy(nextAf);
+      this.viewer.textures.initAll(this.renderer);
+    }
+
+    this.antialias = nextAa;
+    if (aaChanged) {
+      this.applyAntialiasSamples(nextAa);
+    }
+
+    if (qualityChanged || aaChanged || afChanged) {
+      this.settingsBar?.setState({
+        quality: this.quality,
+        antialias: this.antialias,
+        anisotropy: this.anisotropy,
+      });
     }
 
     const modesChanged =
@@ -1363,25 +1476,46 @@ export class EmbedViewer {
     this.invalidate();
   }
 
+  private normalizeQuality(preset: string): QualityPreset {
+    if (
+      preset === "auto" ||
+      preset === "low" ||
+      preset === "medium" ||
+      preset === "high" ||
+      preset === "custom"
+    ) {
+      return preset;
+    }
+    return "auto";
+  }
+
   private normalizeAntialias(level: number): AntialiasLevel {
     if (level === 2 || level === 4 || level === 8) return level;
     return 0;
   }
 
+  private normalizeAnisotropy(level: number): AnisotropyLevel {
+    return clampAnisotropy(level, this.maxAnisotropy);
+  }
+
   private applyAntialiasSamples(samples: AntialiasLevel): void {
-    const apply = (rt: THREE.WebGLRenderTarget | null | undefined) => {
-      if (!rt) return;
+    // Three.js RenderTarget.setSize() only dispose()s when width/height change.
+    // Updating `samples` alone leaves the old multisample renderbuffers alive —
+    // so 2x vs 8x looked identical until the canvas was resized.
+    for (const rt of [
+      this.composer.renderTarget1,
+      this.composer.renderTarget2,
+    ]) {
+      if (!rt) continue;
       rt.samples = samples;
-    };
-    apply(this.composer.renderTarget1);
-    apply(this.composer.renderTarget2);
+      rt.dispose();
+    }
     const w = this.canvasWrap.clientWidth || 1;
     const h = this.canvasWrap.clientHeight || 1;
     const pr = this.renderer.getPixelRatio();
     this.composer.setPixelRatio(pr);
     this.composer.setSize(w, h);
     this.fxaaPass.enabled = false;
-    this.paint();
   }
 
   /**

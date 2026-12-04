@@ -23,9 +23,18 @@ export interface ChromeStrings {
   viewHelper: string;
   axesHelper: string;
   planeHelper: string;
+  quality: string;
+  qualityAuto: string;
+  qualityLow: string;
+  qualityMedium: string;
+  qualityHigh: string;
+  qualityCustom: string;
   antialias: string;
   antialiasNone: string;
   antialiasNx: (n: number) => string;
+  anisotropy: string;
+  anisotropyOff: string;
+  anisotropyNx: (n: number) => string;
 }
 
 const ZH: ChromeStrings = {
@@ -46,9 +55,18 @@ const ZH: ChromeStrings = {
   viewHelper: "显示 ViewHelper",
   axesHelper: "显示坐标轴",
   planeHelper: "显示网格",
+  quality: "画质",
+  qualityAuto: "自动",
+  qualityLow: "低",
+  qualityMedium: "中",
+  qualityHigh: "高",
+  qualityCustom: "自定义",
   antialias: "抗锯齿",
   antialiasNone: "无",
   antialiasNx: (n) => `${n}x`,
+  anisotropy: "各向异性",
+  anisotropyOff: "关",
+  anisotropyNx: (n) => `${n}x`,
 };
 
 const EN: ChromeStrings = {
@@ -69,9 +87,18 @@ const EN: ChromeStrings = {
   viewHelper: "Show ViewHelper",
   axesHelper: "Show Axis",
   planeHelper: "Show grid",
+  quality: "Quality",
+  qualityAuto: "Auto",
+  qualityLow: "Low",
+  qualityMedium: "Medium",
+  qualityHigh: "High",
+  qualityCustom: "Custom",
   antialias: "Antialias",
   antialiasNone: "None",
   antialiasNx: (n) => `${n}x`,
+  anisotropy: "Anisotropy",
+  anisotropyOff: "Off",
+  anisotropyNx: (n) => `${n}x`,
 };
 
 export function chromeStrings(locale: ViewerLocale): ChromeStrings {
