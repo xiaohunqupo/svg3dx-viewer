@@ -102,6 +102,29 @@ function lookupAssetUrl(
 }
 
 /**
+ * `new URL(rel, base)` requires an absolute base. Studio often passes a
+ * path-absolute document root (`/svg3dx-samples/draft-0.2/`); coerce that
+ * against the page origin so relative `assets/…` sidecars resolve.
+ */
+export function coerceAbsoluteBaseUrl(base: string): string {
+  const trimmed = base.trim();
+  if (!trimmed) return trimmed;
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(trimmed)) return trimmed;
+  if (typeof window !== "undefined" && window.location?.href) {
+    try {
+      return new URL(trimmed, window.location.href).href;
+    } catch {
+      /* fall through */
+    }
+  }
+  try {
+    return new URL(trimmed, "http://localhost/").href;
+  } catch {
+    return trimmed;
+  }
+}
+
+/**
  * Resolve `href` for loading.
  * 1. Absolute / blob / http(s) IRIs as-is
  * 2. Else look up `assetUrls` (studio local sidecars: `assets/foo.glb` → blob:)
@@ -133,18 +156,21 @@ export function resolveGltfUrl(
     return "";
   }
 
-  const base =
+  const rawBase =
     documentBaseUrl && documentBaseUrl.length > 0
       ? documentBaseUrl
       : typeof window !== "undefined"
         ? window.location.href
         : "file:///";
+  const base = coerceAbsoluteBaseUrl(rawBase);
   try {
     // Prefer normalized in-tree form (e.g. assets/../a.glb → a.glb).
     const norm = normalizeDocumentRelativeHref(trimmed) ?? trimmed;
     return new URL(norm, base).href;
   } catch {
-    return trimmed;
+    // Do not return a bare relative path — TextureLoader would hit the page
+    // root and hosts would see a silent white mesh.
+    return "";
   }
 }
 

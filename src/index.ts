@@ -75,6 +75,7 @@ export {
   SVG3DX_GLTF_PENDING,
   SVG3DX_GLTF_INSTANCE,
   resolveGltfUrl,
+  coerceAbsoluteBaseUrl,
   relativeHrefEscapesDocumentDir,
   normalizeDocumentRelativeHref,
   hydrateGltfPlaceholders,
