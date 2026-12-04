@@ -9,6 +9,8 @@ export type AnimationTiming = {
   fill?: string | null;
   begin?: string | null;
   calc_mode?: string | null;
+  /** Ease direction: `in` / `out` / `inOut`. Omitted ⇒ `in`. */
+  ease?: string | null;
 };
 
 export type AnimateTransformType = "translate" | "rotate" | "scale";

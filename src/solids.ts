@@ -601,7 +601,7 @@ function applyLoftBlend(t: number, blend: string): number {
   const x = Math.min(1, Math.max(0, t));
   switch (blend) {
     case "sine":
-      return Math.sin((Math.PI * x) / 2);
+      return 1 - Math.cos((Math.PI * x) / 2);
     case "cosine":
       return 0.5 - 0.5 * Math.cos(Math.PI * x);
     case "tan":
@@ -638,7 +638,10 @@ export function buildLoftGeometry(
 
   const rawRings: THREE.Vector3[][] = [];
   for (const p of sectionsVal) {
-    const ring = sectionToRing3D(p as Value, undefined, 64);
+    // Draft 0.2 section pose is `s3dx:transform` only — same as extrude.
+    const ring = sectionToRing3D(p as Value, undefined, 64, {
+      identityFrame: true,
+    });
     if (!ring) return null;
     rawRings.push(ring);
   }

@@ -62,7 +62,7 @@ export function calcModeWeight(mode: string | null | undefined, t: number): numb
   const x = Math.min(1, Math.max(0, t));
   switch ((mode ?? "linear").trim()) {
     case "sine":
-      return Math.sin((Math.PI * x) / 2);
+      return 1 - Math.cos((Math.PI * x) / 2);
     case "cosine":
       return 0.5 - 0.5 * Math.cos(Math.PI * x);
     case "tan":
@@ -74,13 +74,39 @@ export function calcModeWeight(mode: string | null | undefined, t: number): numb
   }
 }
 
+/** Ease In / Out / InOut around an approach-law \(f\) (default `in`). */
+export function applyEase(
+  ease: string | null | undefined,
+  f: (t: number) => number,
+  t: number
+): number {
+  const x = Math.min(1, Math.max(0, t));
+  switch ((ease ?? "in").trim()) {
+    case "out":
+      return 1 - f(1 - x);
+    case "inOut":
+      return x < 0.5 ? f(2 * x) / 2 : 1 - f(2 * (1 - x)) / 2;
+    default:
+      return f(x);
+  }
+}
+
+/** Combined calcMode + ease weight. */
+export function approachWeight(
+  mode: string | null | undefined,
+  ease: string | null | undefined,
+  t: number
+): number {
+  return applyEase(ease, (x) => calcModeWeight(mode, x), t);
+}
+
 function easedProgress(
   timing: AnimationTiming,
   timeSecs: number
 ): number | null {
   const t = animationProgress(timing, timeSecs);
   if (t == null) return null;
-  return calcModeWeight(timing.calc_mode, t);
+  return approachWeight(timing.calc_mode, timing.ease, t);
 }
 
 /** Sample a scalar `from`→`to` at document time. */

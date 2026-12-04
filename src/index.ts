@@ -93,6 +93,8 @@ export {
 } from "./animation/runtime.js";
 export {
   animationProgress,
+  applyEase,
+  approachWeight,
   calcModeWeight,
   parseDurationSecs,
   parseRepeat,
