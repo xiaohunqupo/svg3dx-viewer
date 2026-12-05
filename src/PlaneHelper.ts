@@ -130,11 +130,11 @@ export class PlaneHelper extends THREE.Group {
     if (!this.showScaleBar) return;
     const edge = Math.max(worldPlaneSize, 1e-6);
     const niceWorld = niceWorldLengthAtMost(edge * 0.22, edge * 0.85);
+    // Local length must track `edge`: PlaneHelper.scale = edge/this.size, so
+    // world(tick) = localLen * scale = niceWorld. Skipping this when only the
+    // label stayed "50" left the tick at a stale localLen (wrong world length).
     const localLen = (niceWorld / edge) * this.size;
     const label = formatScaleWorld(niceWorld);
-    const key = `${niceWorld}|${label}`;
-    if (key === this.lastScaleKey) return;
-    this.lastScaleKey = key;
 
     const half = this.size / 2;
     const tick = this.size * 0.0175;
@@ -142,6 +142,8 @@ export class PlaneHelper extends THREE.Group {
     // Bottom edge y = −half; measure from left corner (−half, −half) along +X.
     const xTick = -half + localLen;
     const y = -half;
+    const labelX = (-half + xTick) * 0.5;
+    const labelY = -half + Math.max(tick * 0.15, fontSize * 0.08);
 
     const pos = this.scaleTickPos.array as Float32Array;
     pos[0] = xTick;
@@ -153,13 +155,14 @@ export class PlaneHelper extends THREE.Group {
     this.scaleTickPos.needsUpdate = true;
     this.scaleTick.geometry.computeBoundingSphere();
 
-    // Midway between left corner and tick, just inside the bottom edge.
-    this.setScaleLabel(
-      label,
-      (-half + xTick) * 0.5,
-      -half + Math.max(tick * 0.15, fontSize * 0.08),
-      fontSize
-    );
+    const key = `${niceWorld}|${label}`;
+    if (key !== this.lastScaleKey) {
+      this.lastScaleKey = key;
+      // Midway between left corner and tick, just inside the bottom edge.
+      this.setScaleLabel(label, labelX, labelY, fontSize);
+    } else if (this.scaleLabel.visible) {
+      this.scaleLabel.position.set(labelX, labelY, 0);
+    }
   }
 
   dispose(): void {

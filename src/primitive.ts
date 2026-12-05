@@ -453,7 +453,7 @@ export function buildPrimitive(
       return null;
     }
     case "line": {
-      geometry = buildLineGeometry(param(params, "from"), param(params, "to"));
+      geometry = buildLineGeometry(params);
       if (!geometry) return null;
       return curveFromGeometry(geometry, transform, styles, library);
     }

@@ -65,51 +65,85 @@ function angleOnArc(
   return Math.atan2(d.dot(y), d.dot(x));
 }
 
-/** Sample a core `arc` map to polyline points (includes endpoints). */
-export function sampleArc(
-  arc: Record<string, Value>,
-  segs = 32
+/** Circumcenter of triangle A–M–B in 3D; null if collinear / degenerate. */
+function circumcenter3(
+  a: THREE.Vector3,
+  m: THREE.Vector3,
+  b: THREE.Vector3
+): { center: THREE.Vector3; normal: THREE.Vector3; radius: number } | null {
+  const u = m.clone().sub(a);
+  const v = b.clone().sub(a);
+  const n = new THREE.Vector3().crossVectors(u, v);
+  const n2 = n.lengthSq();
+  if (n2 < 1e-16) return null;
+  // C = A + (|u|² (v×n) + |v|² (n×u)) / (2 |n|²)
+  const center = new THREE.Vector3()
+    .addScaledVector(
+      new THREE.Vector3().crossVectors(v, n),
+      u.lengthSq()
+    )
+    .addScaledVector(
+      new THREE.Vector3().crossVectors(n, u),
+      v.lengthSq()
+    )
+    .multiplyScalar(1 / (2 * n2))
+    .add(a);
+  const radius = center.distanceTo(a);
+  if (!(radius > 1e-12)) return null;
+  n.normalize();
+  return { center, normal: n, radius };
+}
+
+function normalizeAngleDelta(d: number): number {
+  let x = d;
+  while (x > Math.PI) x -= Math.PI * 2;
+  while (x < -Math.PI) x += Math.PI * 2;
+  return x;
+}
+
+/** True when midAngle lies on the directed sweep [start, start+sweep]. */
+function angleOnSweep(
+  start: number,
+  sweep: number,
+  midAngle: number,
+  eps = 1e-6
+): boolean {
+  const t = normalizeAngleDelta(midAngle - start);
+  if (sweep >= 0) return t >= -eps && t <= sweep + eps;
+  return t <= eps && t >= sweep - eps;
+}
+
+function sampleCircleArc(
+  center: THREE.Vector3,
+  normal: THREE.Vector3,
+  radius: number,
+  from: THREE.Vector3 | null,
+  to: THREE.Vector3 | null,
+  startAngleRad: number,
+  sweepRad: number,
+  xDir: THREE.Vector3 | null,
+  segs: number,
+  major = false
 ): THREE.Vector3[] | null {
-  const legacyPlane =
-    hasParam(arc, "center") ||
-    hasParam(arc, "normal") ||
-    hasParam(arc, "xDir");
-  const center = legacyPlane
-    ? vec3(arc.center, [0, 0, 0])
-    : new THREE.Vector3(0, 0, 0);
-  const normal = legacyPlane
-    ? vec3(arc.normal, [0, 0, 1])
-    : new THREE.Vector3(0, 0, 1);
-  if (!center || !normal) return null;
-
-  const xDir = legacyPlane ? vec3(arc.xDir) : null;
+  if (!(radius > 0)) return null;
   const frame = arcFrame(center, normal, xDir);
-  let radius = num(arc.radius, NaN);
-  let startAngle = (num(arc.startAngle) * Math.PI) / 180;
-  let sweep = (num(arc.angle, NaN) * Math.PI) / 180;
-
-  const from = vec3(arc.from);
-  const to = vec3(arc.to);
+  let startAngle = startAngleRad;
+  let sweep = sweepRad;
 
   if (from && to) {
-    const r0 = from.distanceTo(center);
-    const r1 = to.distanceTo(center);
-    if (!Number.isFinite(radius) || radius <= 0) radius = (r0 + r1) / 2;
     startAngle = angleOnArc(from, center, frame.x, frame.y);
     const endAngle = angleOnArc(to, center, frame.x, frame.y);
     sweep = endAngle - startAngle;
-    // Default minor arc (≤180°)
+    // Minor arc: |sweep| < π; major="true" takes the long way (same endpoints).
     if (sweep > Math.PI) sweep -= Math.PI * 2;
     if (sweep < -Math.PI) sweep += Math.PI * 2;
-    if (typeof arc.angle === "number") {
-      sweep = (arc.angle * Math.PI) / 180;
+    if (major && Math.abs(sweep) > 1e-12) {
+      sweep -= Math.sign(sweep) * Math.PI * 2;
     }
   }
 
-  if (!Number.isFinite(radius) || radius <= 0) return null;
   if (!Number.isFinite(sweep) || Math.abs(sweep) < 1e-12) {
-    // Degenerate: single point or use full circle if angle missing with radius only
-    if (typeof arc.angle !== "number" && !from && !to) return null;
+    if (!from && !to) return null;
   }
 
   const n = Math.max(2, Math.ceil(segs * (Math.abs(sweep) / (Math.PI * 2))));
@@ -126,16 +160,230 @@ export function sampleArc(
   return out;
 }
 
-function sampleSegment(seg: Record<string, Value>): THREE.Vector3[] | null {
+export type SampleArcOptions = {
+  segs?: number;
+  /** Path join: when ends-form `from` is omitted, use the previous segment end. */
+  prevPoint?: THREE.Vector3 | null;
+};
+
+/** Sample a core `arc` map to polyline points (includes endpoints). */
+export function sampleArc(
+  arc: Record<string, Value>,
+  segsOrOpts: number | SampleArcOptions = 32
+): THREE.Vector3[] | null {
+  const opts: SampleArcOptions =
+    typeof segsOrOpts === "number" ? { segs: segsOrOpts } : segsOrOpts;
+  const segs = opts.segs ?? 32;
+  const prevPoint = opts.prevPoint ?? null;
+
+  const formRaw = typeof arc.form === "string" ? arc.form.trim() : "";
+  const centerAttr = vec3(arc.center);
+  const from = vec3(arc.from);
+  const mid = vec3(arc.mid);
+  const to = vec3(arc.to);
+  const legacyPlane =
+    hasParam(arc, "normal") || hasParam(arc, "xDir");
+
+  const threeForm =
+    formRaw === "three" || (!formRaw && !!from && !!mid && !!to);
+
+  if (threeForm && from && mid && to) {
+    if (
+      from.distanceToSquared(mid) < 1e-16 ||
+      mid.distanceToSquared(to) < 1e-16 ||
+      from.distanceToSquared(to) < 1e-16
+    ) {
+      return null;
+    }
+    const cc = circumcenter3(from, mid, to);
+    if (!cc) return null;
+    const { center, normal, radius } = cc;
+    const tol = Math.max(radius, 1) * 1e-4;
+    if (
+      Math.abs(center.distanceTo(mid) - radius) > tol ||
+      Math.abs(center.distanceTo(to) - radius) > tol
+    ) {
+      return null;
+    }
+    // Sweep from→to that passes through mid (picks minor / major / semicircle).
+    const xDir = from.clone().sub(center);
+    const frame = arcFrame(center, normal, xDir);
+    const a0 = angleOnArc(from, center, frame.x, frame.y);
+    const am = angleOnArc(mid, center, frame.x, frame.y);
+    const a1 = angleOnArc(to, center, frame.x, frame.y);
+    let sweep = normalizeAngleDelta(a1 - a0);
+    if (!angleOnSweep(a0, sweep, am)) {
+      if (Math.abs(sweep) < 1e-12) return null;
+      sweep -= Math.sign(sweep) * Math.PI * 2;
+      if (!angleOnSweep(a0, sweep, am)) return null;
+    }
+    return sampleCircleArc(
+      center,
+      normal,
+      radius,
+      null,
+      null,
+      a0,
+      sweep,
+      xDir,
+      segs
+    );
+  }
+
+  // ends: to required; center defaults to origin; from may join previous path end.
+  const fromEnds = from ?? prevPoint;
+  const endsForm =
+    formRaw === "ends" ||
+    (!formRaw && !!to && !mid && (!!from || !!centerAttr || !!prevPoint));
+
+  if (endsForm && to && fromEnds && !legacyPlane) {
+    const center = centerAttr ?? new THREE.Vector3(0, 0, 0);
+    const r0 = fromEnds.distanceTo(center);
+    const r1 = to.distanceTo(center);
+    if (r0 < 1e-12 || r1 < 1e-12) return null;
+    // ends does not take radius=; use mean of center–endpoint distances.
+    const radius = (r0 + r1) / 2;
+    const tol = Math.max(radius, 1) * 1e-4;
+    if (Math.abs(r0 - r1) > tol) return null;
+
+    // Rotation axis (right-hand): (center→from) × (center→to).
+    const normal = new THREE.Vector3()
+      .subVectors(fromEnds, center)
+      .cross(new THREE.Vector3().subVectors(to, center));
+    if (normal.lengthSq() < 1e-16) return null; // collinear / degenerate
+    normal.normalize();
+
+    const major =
+      arc.major === true ||
+      arc.major === 1 ||
+      (typeof arc.major === "string" &&
+        /^(true|1|yes)$/i.test(arc.major.trim()));
+
+    // ends ignores radius/angle (optimize strips them); sweep from major flag.
+    return sampleCircleArc(
+      center,
+      normal,
+      radius,
+      fromEnds,
+      to,
+      0,
+      NaN,
+      null,
+      segs,
+      major
+    );
+  }
+
+  // angles (or 0.1-era center/normal/xDir)
+  const center = legacyPlane
+    ? vec3(arc.center, [0, 0, 0])
+    : centerAttr ?? new THREE.Vector3(0, 0, 0);
+  const normal = legacyPlane
+    ? vec3(arc.normal, [0, 0, 1])
+    : new THREE.Vector3(0, 0, 1);
+  if (!center || !normal) return null;
+  const xDir = legacyPlane ? vec3(arc.xDir) : null;
+  let radius = num(arc.radius, NaN);
+  let startAngle = (num(arc.startAngle) * Math.PI) / 180;
+  let sweep = (num(arc.angle, NaN) * Math.PI) / 180;
+
+  if (from && to && legacyPlane) {
+    const r0 = from.distanceTo(center);
+    const r1 = to.distanceTo(center);
+    if (!Number.isFinite(radius) || radius <= 0) radius = (r0 + r1) / 2;
+    if (typeof arc.angle === "number") {
+      const frame = arcFrame(center, normal, xDir);
+      startAngle = angleOnArc(from, center, frame.x, frame.y);
+      return sampleCircleArc(
+        center,
+        normal,
+        radius,
+        null,
+        null,
+        startAngle,
+        (arc.angle * Math.PI) / 180,
+        xDir,
+        segs
+      );
+    }
+    return sampleCircleArc(
+      center,
+      normal,
+      radius,
+      from,
+      to,
+      startAngle,
+      sweep,
+      xDir,
+      segs
+    );
+  }
+
+  // angles: radius, startAngle, and angle are all required (no omit defaults).
+  if (!Number.isFinite(radius) || radius <= 0) return null;
+  if (!hasParam(arc, "startAngle") || !hasParam(arc, "angle")) return null;
+  if (!Number.isFinite(sweep) || sweep === 0) return null;
+
+  return sampleCircleArc(
+    center,
+    normal,
+    radius,
+    null,
+    null,
+    startAngle,
+    sweep,
+    xDir,
+    segs
+  );
+}
+
+/** Resolve line endpoints from `form="length"` or `form="ends"` (with inference). */
+export function lineEndpoints(
+  params: Record<string, Value>
+): { from: THREE.Vector3; to: THREE.Vector3 } | null {
+  const formRaw = typeof params.form === "string" ? params.form.trim() : "";
+  const fromAttr = vec3(params.from);
+  const toAttr = vec3(params.to);
+  const inferredEnds = formRaw === "ends" || (!formRaw && !!toAttr);
+  if (inferredEnds) {
+    const to = toAttr;
+    if (!to) return null;
+    const from = fromAttr ?? new THREE.Vector3(0, 0, 0);
+    if (from.distanceToSquared(to) < 1e-16) return null;
+    return { from, to };
+  }
+  // length form: length is required (no omit default).
+  if (!hasParam(params, "length")) return null;
+  const length = num(params.length, NaN);
+  if (!Number.isFinite(length) || !(length > 0)) return null;
+  return {
+    from: new THREE.Vector3(0, 0, 0),
+    to: new THREE.Vector3(length, 0, 0),
+  };
+}
+
+function sampleSegment(
+  seg: Record<string, Value>,
+  prevPoint?: THREE.Vector3 | null
+): THREE.Vector3[] | null {
   const tag = typeof seg.tag === "string" ? seg.tag : "";
   if (tag === "line") {
-    const from = vec3(seg.from);
-    const to = vec3(seg.to);
-    if (!to) return null;
-    if (!from) return [to];
-    return [from, to];
+    // Path children often omit `from` to join the previous end.
+    if (
+      (typeof seg.form === "string" && seg.form.trim() === "ends") ||
+      (!seg.form && vec3(seg.to) && !hasParam(seg, "length"))
+    ) {
+      const to = vec3(seg.to);
+      if (!to) return null;
+      const from = vec3(seg.from) ?? prevPoint ?? null;
+      if (!from) return [to];
+      return [from, to];
+    }
+    const ends = lineEndpoints(seg);
+    if (!ends) return null;
+    return [ends.from, ends.to];
   }
-  if (tag === "arc") return sampleArc(seg);
+  if (tag === "arc") return sampleArc(seg, { prevPoint });
   return null;
 }
 
@@ -156,7 +404,8 @@ export function pathToPoints(pathVal: Value | undefined): THREE.Vector3[] {
     for (const s of segments) {
       const seg = asMap(s as Value);
       if (!seg) continue;
-      const pts = sampleSegment(seg);
+      const prev = out.length > 0 ? out[out.length - 1]! : null;
+      const pts = sampleSegment(seg, prev);
       if (!pts || pts.length === 0) continue;
       for (const p of pts) {
         if (
@@ -174,14 +423,12 @@ export function pathToPoints(pathVal: Value | undefined): THREE.Vector3[] {
 }
 
 export function buildLineGeometry(
-  fromVal: Value | undefined,
-  toVal: Value | undefined
+  params: Record<string, Value>
 ): THREE.BufferGeometry | null {
-  const from = vec3(fromVal);
-  const to = vec3(toVal);
-  if (!from || !to || from.distanceToSquared(to) < 1e-16) return null;
+  const ends = lineEndpoints(params);
+  if (!ends) return null;
   const g = new THREE.BufferGeometry();
-  g.setFromPoints([from, to]);
+  g.setFromPoints([ends.from, ends.to]);
   return g;
 }
 
