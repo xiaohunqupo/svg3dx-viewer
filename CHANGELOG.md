@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-05
+
+Depends on `svg3dx-ffi-wasm@^0.2.5`.
+
+### Added
+
+- Quality presets (`auto` / `low` / `medium` / `high` / `custom`) with GPU-tier MSAA + anisotropy; host `setQuality` / anisotropy controls and SettingsBar UI
+- Animation timing `ease` (`in` / `out` / `inOut`) around `calcMode` approach laws (aligned with core 0.2.5)
+- `rebindAppearanceMaps` so deferred image textures refresh materials after load
+
+### Fixed
+
+- Relative glTF / asset URLs via `coerceAbsoluteBaseUrl`
+- Sphere primitive requires a positive finite `radius` before meshing
+- Plane helper scale bar stays in sync when the ground plane size changes (`syncScaleBar`)
+
+### Changed
+
+- Loft section rings use identity frames so `s3dx:transform` on profile sections positions loft height correctly
+- `calcMode="sine"` weight matches core (\(1-\cos(\pi t/2)\))
+
 ## [0.2.5] - 2026-12-03
 
 Depends on `svg3dx-ffi-wasm@^0.2.4`.
@@ -77,6 +98,7 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.6]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.2...v0.2.3
