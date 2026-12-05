@@ -2178,6 +2178,7 @@ export class EmbedViewer {
     const planeSize = this.screenHelperPlaneSize();
     if (this.planeHelper) {
       this.planeHelper.scale.setScalar(planeSize / PLANE_UNIT);
+      if (this.planeHelperVisible) this.planeHelper.syncScaleBar(planeSize);
     }
     if (this.axesHelper) {
       const axesLen = (planeSize / 2) * AXES_OVER_PLANE_HALF;
