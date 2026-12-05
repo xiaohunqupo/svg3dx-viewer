@@ -105,6 +105,7 @@ export {
   sampleScalar,
 } from "./animation/sample.js";
 export { PlaneHelper } from "./PlaneHelper.js";
+export type { PlaneHelperOptions } from "./PlaneHelper.js";
 export {
   sectionFrame,
   parseSectionShapes2D,

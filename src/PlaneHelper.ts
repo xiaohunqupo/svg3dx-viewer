@@ -1,15 +1,21 @@
 import * as THREE from "three";
 import { getDefaultSvg2dFont } from "./svg2d.js";
 
+export type PlaneHelperOptions = {
+  /** Bottom-edge tick + numeric label. Default true (world grid). Section overlays pass false. */
+  showScaleBar?: boolean;
+};
+
 /**
  * World XY reference plane (svg3dx Z-up): outer rectangle + semi-transparent fill
- * + one scale tick on the bottom edge (left/bottom borders already form the L).
+ * + optional scale tick on the bottom edge (left/bottom borders already form the L).
  * No interior grid lines — AxesHelper owns the RGB frame.
  */
 export class PlaneHelper extends THREE.Group {
   readonly isSvg3dxPlaneHelper = true;
 
   private readonly size: number;
+  private readonly showScaleBar: boolean;
   private readonly border: THREE.LineLoop;
   private readonly fill: THREE.Mesh;
   private readonly scaleTick: THREE.Line;
@@ -17,10 +23,15 @@ export class PlaneHelper extends THREE.Group {
   private readonly scaleTickPos: THREE.BufferAttribute;
   private lastScaleKey = "";
 
-  constructor(size = 10, color: THREE.ColorRepresentation = 0x7eb6e8) {
+  constructor(
+    size = 10,
+    color: THREE.ColorRepresentation = 0x7eb6e8,
+    options?: PlaneHelperOptions
+  ) {
     super();
     this.name = "svg3dx-world-plane";
     this.size = size;
+    this.showScaleBar = options?.showScaleBar !== false;
 
     const half = size / 2;
     const c = new THREE.Color(color);
@@ -103,7 +114,12 @@ export class PlaneHelper extends THREE.Group {
     this.add(this.scaleLabel);
     this.renderOrder = planeRenderOrder;
 
-    this.syncScaleBar(size);
+    if (!this.showScaleBar) {
+      this.scaleTick.visible = false;
+      this.scaleLabel.visible = false;
+    } else {
+      this.syncScaleBar(size);
+    }
   }
 
   /**
@@ -111,6 +127,7 @@ export class PlaneHelper extends THREE.Group {
    * left-bottom corner. Left + bottom borders already provide the L reference.
    */
   syncScaleBar(worldPlaneSize: number): void {
+    if (!this.showScaleBar) return;
     const edge = Math.max(worldPlaneSize, 1e-6);
     const niceWorld = niceWorldLengthAtMost(edge * 0.22, edge * 0.85);
     const localLen = (niceWorld / edge) * this.size;
