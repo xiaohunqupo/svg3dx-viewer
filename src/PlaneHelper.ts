@@ -77,20 +77,24 @@ export class PlaneHelper extends THREE.Group {
     this.fill.name = "svg3dx-world-plane-fill";
     this.fill.renderOrder = planeRenderOrder;
 
+    // Same depth / offset policy as border+fill so ticks & labels occlude
+    // correctly with scene solids (not always-on-top via depthTest:false).
     const scaleMat = new THREE.LineBasicMaterial({
       color: c,
       toneMapped: false,
       transparent: true,
       opacity: 0.95,
       depthWrite: false,
-      depthTest: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     this.scaleTickPos = new THREE.BufferAttribute(new Float32Array(6), 3);
     const tickGeom = new THREE.BufferGeometry();
     tickGeom.setAttribute("position", this.scaleTickPos);
     this.scaleTick = new THREE.Line(tickGeom, scaleMat);
     this.scaleTick.name = "svg3dx-world-plane-scale";
-    this.scaleTick.renderOrder = planeRenderOrder + 1;
+    this.scaleTick.renderOrder = planeRenderOrder;
     this.scaleTick.frustumCulled = false;
 
     const labelMat = new THREE.MeshBasicMaterial({
@@ -99,12 +103,14 @@ export class PlaneHelper extends THREE.Group {
       transparent: true,
       opacity: 0.95,
       depthWrite: false,
-      depthTest: false,
       side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     this.scaleLabel = new THREE.Mesh(new THREE.BufferGeometry(), labelMat);
     this.scaleLabel.name = "svg3dx-world-plane-scale-label";
-    this.scaleLabel.renderOrder = planeRenderOrder + 1;
+    this.scaleLabel.renderOrder = planeRenderOrder;
     this.scaleLabel.frustumCulled = false;
     this.scaleLabel.visible = false;
 
