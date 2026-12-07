@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-07
+
+Depends on `svg3dx-ffi-wasm@^0.2.7`.
+
+### Changed
+
+- Require `svg3dx-ffi-wasm@^0.2.7` (core 0.2.7): expression-valued custom properties re-evaluate on `var()`, and cyclic custom properties error
+
 ## [0.2.8] - 2026-12-07
 
 Depends on `svg3dx-ffi-wasm@^0.2.5`.
@@ -122,6 +130,8 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.9]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.8...v0.2.9
+[0.2.8]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.4...v0.2.5
