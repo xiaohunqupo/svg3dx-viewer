@@ -69,6 +69,8 @@ Viewport chrome is toggleable (on by default):
 - `paramsBar` — collapsible Params under Model (edits re-evaluate immediately)
 - `viewHelper` — top-right orientation gizmo
 
+Chrome CSS is scoped under `.svg3dx-viewer-root` (added to the `createViewer` container). Theme via `--svg3dx-chrome-*` (studio maps these to TDesign `--td-*`); viewer does not ship TDesign.
+
 ## License
 
 MIT OR MulanPSL-2.0.

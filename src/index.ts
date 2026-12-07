@@ -65,6 +65,10 @@ export { ParamsBar } from "./ParamsBar.js";
 export { DisplayModeBar } from "./DisplayModeBar.js";
 export { SettingsBar } from "./SettingsBar.js";
 export {
+  ensureChromeStyles,
+  VIEWER_ROOT_CLASS,
+} from "./chromeStyles.js";
+export {
   chromeStrings,
   detectViewerLocale,
 } from "./chromeLocale.js";

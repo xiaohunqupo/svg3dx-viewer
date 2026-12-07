@@ -33,7 +33,7 @@ import {
   resolveQualityPreset,
   type GpuQualityProfile,
 } from "./gpuQuality.js";
-import { ensureChromeStyles } from "./chromeStyles.js";
+import { ensureChromeStyles, VIEWER_ROOT_CLASS } from "./chromeStyles.js";
 import {
   detectViewerLocale,
   type ViewerLocale,
@@ -387,6 +387,7 @@ export class EmbedViewer {
     this.locale = options.locale ?? detectViewerLocale();
 
     container.style.position = container.style.position || "relative";
+    container.classList.add(VIEWER_ROOT_CLASS);
     ensureChromeStyles();
 
     this.stage = document.createElement("div");
@@ -2272,5 +2273,6 @@ export class EmbedViewer {
     this.renderer.dispose();
     this.kernelHost.replaceChildren();
     this.stage.remove();
+    this.container.classList.remove(VIEWER_ROOT_CLASS);
   }
 }

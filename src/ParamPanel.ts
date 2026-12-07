@@ -1,3 +1,4 @@
+import { ensureChromeStyles, VIEWER_ROOT_CLASS } from "./chromeStyles.js";
 import type { ParamDesc } from "./params.js";
 import type { ParamMap } from "./wasm.js";
 
@@ -12,10 +13,9 @@ export class ParamPanel {
   private onChange?: (params: ParamMap) => void;
 
   constructor(container: HTMLElement, options: ParamPanelOptions = {}) {
+    ensureChromeStyles();
     this.el = document.createElement("div");
-    this.el.className = "svg3dx-param-panel";
-    this.el.style.cssText =
-      "display:flex;flex-direction:column;gap:0.4rem;font:13px/1.4 system-ui,sans-serif;";
+    this.el.className = `${VIEWER_ROOT_CLASS} svg3dx-param-panel`;
     container.appendChild(this.el);
     this.onChange = options.onChange;
   }
@@ -35,18 +35,18 @@ export class ParamPanel {
 
     if (list.length === 0) {
       const empty = document.createElement("div");
+      empty.className = "svg3dx-param-panel__empty";
       empty.textContent = "No editable params";
-      empty.style.opacity = "0.6";
       this.el.appendChild(empty);
       return;
     }
 
     for (const d of list) {
       const row = document.createElement("label");
-      row.style.cssText = "display:grid;grid-template-columns:7rem 1fr;gap:0.5rem;align-items:center;";
+      row.className = "svg3dx-param-panel__row";
       const name = document.createElement("span");
+      name.className = "svg3dx-param-panel__name";
       name.textContent = d.name;
-      name.style.fontWeight = "600";
       row.appendChild(name);
 
       if (d.kind === "boolean") {
@@ -62,7 +62,6 @@ export class ParamPanel {
         const input = document.createElement("input");
         input.type = d.kind === "number" ? "number" : "text";
         input.value = String(this.params[d.name] ?? d.value ?? "");
-        input.style.cssText = "padding:0.25rem 0.4rem;border:1px solid #c5ced8;border-radius:4px;";
         input.addEventListener("change", () => {
           const raw = input.value;
           this.params[d.name] =

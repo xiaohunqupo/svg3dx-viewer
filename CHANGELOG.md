@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `createViewer` marks the host container with `.svg3dx-viewer-root`; chrome CSS is scoped under that class
+- `ParamPanel` uses `--svg3dx-chrome-*` tokens (no hardcoded border hex); exports `VIEWER_ROOT_CLASS`
+
 ## [0.2.7] - 2026-12-07
 
 Depends on `svg3dx-ffi-wasm@^0.2.5`.

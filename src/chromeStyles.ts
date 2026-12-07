@@ -1,10 +1,13 @@
 /** Shared overlay chrome tokens (Model / Params bars). Hosts can override via CSS vars. */
 const STYLE_ID = "svg3dx-viewer-chrome-styles";
 
+/** Stable root class added to the `createViewer` container / standalone ParamPanel. */
+export const VIEWER_ROOT_CLASS = "svg3dx-viewer-root";
+
 const CSS = `
-.svg3dx-params-bar,
-.svg3dx-display-mode-bar,
-.svg3dx-settings-bar__frame {
+.${VIEWER_ROOT_CLASS} .svg3dx-params-bar,
+.${VIEWER_ROOT_CLASS} .svg3dx-display-mode-bar,
+.${VIEWER_ROOT_CLASS} .svg3dx-settings-bar__frame {
   background: var(--svg3dx-chrome-bg, rgba(255, 255, 255, 0.92));
   border: 1px solid var(--svg3dx-chrome-border, #c5ced8);
   border-radius: 6px;
@@ -13,7 +16,7 @@ const CSS = `
   color: var(--svg3dx-chrome-fg, #1f2937);
 }
 
-.svg3dx-model-bar {
+.${VIEWER_ROOT_CLASS} .svg3dx-model-bar {
   font: 12px/1.3 system-ui, sans-serif;
   color: var(--svg3dx-chrome-fg, #1f2937);
   background: transparent;
@@ -21,10 +24,12 @@ const CSS = `
   box-shadow: none;
 }
 
-.svg3dx-model-bar select,
-.svg3dx-params-bar input[type="text"],
-.svg3dx-params-bar input[type="number"],
-.svg3dx-settings-bar__frame select {
+.${VIEWER_ROOT_CLASS} .svg3dx-model-bar select,
+.${VIEWER_ROOT_CLASS} .svg3dx-params-bar input[type="text"],
+.${VIEWER_ROOT_CLASS} .svg3dx-params-bar input[type="number"],
+.${VIEWER_ROOT_CLASS} .svg3dx-settings-bar__frame select,
+.${VIEWER_ROOT_CLASS}.svg3dx-param-panel input[type="text"],
+.${VIEWER_ROOT_CLASS}.svg3dx-param-panel input[type="number"] {
   border: 1px solid var(--svg3dx-chrome-border, #c5ced8);
   border-radius: 4px;
   background: var(--svg3dx-chrome-input-bg, #fff);
@@ -32,16 +37,16 @@ const CSS = `
   font: inherit;
 }
 
-.svg3dx-settings-bar__btn:hover,
-.svg3dx-settings-bar__row:hover {
+.${VIEWER_ROOT_CLASS} .svg3dx-settings-bar__btn:hover,
+.${VIEWER_ROOT_CLASS} .svg3dx-settings-bar__row:hover {
   background: var(--svg3dx-chrome-hover, rgba(15, 23, 42, 0.04));
 }
 
-.svg3dx-params-bar__body {
+.${VIEWER_ROOT_CLASS} .svg3dx-params-bar__body {
   border-top: 1px solid var(--svg3dx-chrome-divider, #e5eaf0);
 }
 
-.svg3dx-params-bar__icon-btn {
+.${VIEWER_ROOT_CLASS} .svg3dx-params-bar__icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -57,18 +62,18 @@ const CSS = `
   cursor: pointer;
   opacity: 0.75;
 }
-.svg3dx-params-bar__icon-btn:hover {
+.${VIEWER_ROOT_CLASS} .svg3dx-params-bar__icon-btn:hover {
   opacity: 1;
   background: var(--svg3dx-chrome-hover, rgba(15, 23, 42, 0.04));
 }
-.svg3dx-params-bar__icon-btn svg {
+.${VIEWER_ROOT_CLASS} .svg3dx-params-bar__icon-btn svg {
   display: block;
   width: 14px;
   height: 14px;
   pointer-events: none;
 }
 
-.svg3dx-kernel-host {
+.${VIEWER_ROOT_CLASS} .svg3dx-kernel-host {
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -79,7 +84,7 @@ const CSS = `
   background: var(--svg3dx-kernel-bg, transparent);
 }
 
-.svg3dx-kernel-host > svg {
+.${VIEWER_ROOT_CLASS} .svg3dx-kernel-host > svg {
   max-width: 100%;
   max-height: 100%;
   width: auto;
@@ -87,7 +92,7 @@ const CSS = `
   flex: 0 0 auto;
 }
 
-.svg3dx-load-progress {
+.${VIEWER_ROOT_CLASS} .svg3dx-load-progress {
   position: absolute;
   top: 0;
   left: 0;
@@ -100,10 +105,10 @@ const CSS = `
   background: var(--svg3dx-progress-track, rgba(15, 23, 42, 0.12));
   transition: opacity 100ms ease;
 }
-.svg3dx-load-progress--visible {
+.${VIEWER_ROOT_CLASS} .svg3dx-load-progress--visible {
   opacity: 1;
 }
-.svg3dx-load-progress__fill {
+.${VIEWER_ROOT_CLASS} .svg3dx-load-progress__fill {
   height: 100%;
   width: 100%;
   transform-origin: left center;
@@ -111,11 +116,37 @@ const CSS = `
   background: var(--svg3dx-progress-fill, var(--td-brand-color, #0052d9));
   transition: transform 90ms linear;
 }
-.svg3dx-load-progress--indeterminate .svg3dx-load-progress__fill {
+.${VIEWER_ROOT_CLASS} .svg3dx-load-progress--indeterminate .svg3dx-load-progress__fill {
   width: 35%;
   transform: none;
   animation: svg3dx-load-progress-slide 0.85s ease-in-out infinite;
 }
+
+/* ParamPanel always carries VIEWER_ROOT_CLASS on the same element. */
+.${VIEWER_ROOT_CLASS}.svg3dx-param-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font: 13px/1.4 system-ui, sans-serif;
+  color: var(--svg3dx-chrome-fg, #1f2937);
+}
+.${VIEWER_ROOT_CLASS}.svg3dx-param-panel .svg3dx-param-panel__row {
+  display: grid;
+  grid-template-columns: 7rem 1fr;
+  gap: 0.5rem;
+  align-items: center;
+}
+.${VIEWER_ROOT_CLASS}.svg3dx-param-panel .svg3dx-param-panel__name {
+  font-weight: 600;
+}
+.${VIEWER_ROOT_CLASS}.svg3dx-param-panel .svg3dx-param-panel__empty {
+  opacity: 0.6;
+}
+.${VIEWER_ROOT_CLASS}.svg3dx-param-panel input[type="text"],
+.${VIEWER_ROOT_CLASS}.svg3dx-param-panel input[type="number"] {
+  padding: 0.25rem 0.4rem;
+}
+
 @keyframes svg3dx-load-progress-slide {
   0% { transform: translateX(-120%); }
   100% { transform: translateX(320%); }
