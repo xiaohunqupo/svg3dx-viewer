@@ -220,12 +220,35 @@ function sampleArc(
   }
 }
 
+export type ParsedPolyline2D = {
+  points: THREE.Vector2[];
+  closed: boolean;
+  /**
+   * Per profile edge connecting consecutive points (and last→first when closed).
+   * `0` = line / hard; `>0` = curve-run id. Smooth shading only where adjacent
+   * edges share the same positive id (arc interior). Arc↔line joins stay hard.
+   */
+  edgeGroups: number[];
+};
+
+/** Closing edge group: keep a single closed curve soft; Z-style closes stay hard. */
+function appendClosingEdgeGroup(edgeGroups: number[]): void {
+  if (edgeGroups.length === 0) {
+    edgeGroups.push(0);
+    return;
+  }
+  const first = edgeGroups[0]!;
+  const last = edgeGroups[edgeGroups.length - 1]!;
+  edgeGroups.push(first > 0 && first === last ? first : 0);
+}
+
 /**
  * SVG path → polyline. Supports M/L/H/V/Z plus C/S/Q/T/A (and relative forms).
  * Curves are sampled into line segments for extrude / revolve / loft / sweep.
  */
-export function parseSvgPath2D(d: string): { points: THREE.Vector2[]; closed: boolean } {
+export function parseSvgPath2D(d: string): ParsedPolyline2D {
   const points: THREE.Vector2[] = [];
+  const edgeGroups: number[] = [];
   let closed = false;
   let cx = 0;
   let cy = 0;
@@ -235,6 +258,9 @@ export function parseSvgPath2D(d: string): { points: THREE.Vector2[]; closed: bo
   let lastCy = 0;
   let lastWasCubic = false;
   let lastWasQuad = false;
+  let curveRun = 0;
+  let cubicRun = 0;
+  let quadRun = 0;
 
   const tokens =
     d.match(
@@ -248,11 +274,13 @@ export function parseSvgPath2D(d: string): { points: THREE.Vector2[]; closed: bo
     return t != null ? Number(t) : 0;
   };
 
-  const push = (x: number, y: number) => {
+  /** `group`: 0 = hard line edge; >0 = curve-run id for this new edge. */
+  const push = (x: number, y: number, group: number) => {
     cx = x;
     cy = y;
     const last = points[points.length - 1];
     if (last && last.distanceToSquared(new THREE.Vector2(x, y)) < 1e-16) return;
+    if (points.length > 0) edgeGroups.push(group);
     points.push(new THREE.Vector2(x, y));
   };
 
@@ -271,7 +299,9 @@ export function parseSvgPath2D(d: string): { points: THREE.Vector2[]; closed: bo
         const y = readNum();
         const nx = rel ? cx + x : x;
         const ny = rel ? cy + y : y;
-        push(nx, ny);
+        // Moveto: first point of a subpath (no edge). Mid-path M still inserts a
+        // hard jump edge so the polyline stays a single chain for solids.
+        push(nx, ny, 0);
         startX = nx;
         startY = ny;
         lastWasCubic = false;
@@ -284,7 +314,7 @@ export function parseSvgPath2D(d: string): { points: THREE.Vector2[]; closed: bo
         const rel = cmd === "l";
         const x = readNum();
         const y = readNum();
-        push(rel ? cx + x : x, rel ? cy + y : y);
+        push(rel ? cx + x : x, rel ? cy + y : y, 0);
         lastWasCubic = false;
         lastWasQuad = false;
         break;
@@ -293,7 +323,7 @@ export function parseSvgPath2D(d: string): { points: THREE.Vector2[]; closed: bo
       case "h": {
         const rel = cmd === "h";
         const x = readNum();
-        push(rel ? cx + x : x, cy);
+        push(rel ? cx + x : x, cy, 0);
         lastWasCubic = false;
         lastWasQuad = false;
         break;
@@ -302,7 +332,7 @@ export function parseSvgPath2D(d: string): { points: THREE.Vector2[]; closed: bo
       case "v": {
         const rel = cmd === "v";
         const y = readNum();
-        push(cx, rel ? cy + y : y);
+        push(cx, rel ? cy + y : y, 0);
         lastWasCubic = false;
         lastWasQuad = false;
         break;
@@ -322,7 +352,10 @@ export function parseSvgPath2D(d: string): { points: THREE.Vector2[]; closed: bo
         const ay2 = rel ? cy + y2 : y2;
         const ax = rel ? cx + x : x;
         const ay = rel ? cy + y : y;
-        sampleCubic(cx, cy, ax1, ay1, ax2, ay2, ax, ay, CURVE_SEGS, push);
+        cubicRun = ++curveRun;
+        sampleCubic(cx, cy, ax1, ay1, ax2, ay2, ax, ay, CURVE_SEGS, (px, py) =>
+          push(px, py, cubicRun)
+        );
         lastCx = ax2;
         lastCy = ay2;
         lastWasCubic = true;
@@ -342,7 +375,11 @@ export function parseSvgPath2D(d: string): { points: THREE.Vector2[]; closed: bo
         const ay2 = rel ? cy + y2 : y2;
         const ax = rel ? cx + x : x;
         const ay = rel ? cy + y : y;
-        sampleCubic(cx, cy, ax1, ay1, ax2, ay2, ax, ay, CURVE_SEGS, push);
+        // Smooth cubic continues the previous cubic run (SVG G1).
+        if (!lastWasCubic) cubicRun = ++curveRun;
+        sampleCubic(cx, cy, ax1, ay1, ax2, ay2, ax, ay, CURVE_SEGS, (px, py) =>
+          push(px, py, cubicRun)
+        );
         lastCx = ax2;
         lastCy = ay2;
         lastWasCubic = true;
@@ -360,7 +397,10 @@ export function parseSvgPath2D(d: string): { points: THREE.Vector2[]; closed: bo
         const ay1 = rel ? cy + y1 : y1;
         const ax = rel ? cx + x : x;
         const ay = rel ? cy + y : y;
-        sampleQuadratic(cx, cy, ax1, ay1, ax, ay, CURVE_SEGS, push);
+        quadRun = ++curveRun;
+        sampleQuadratic(cx, cy, ax1, ay1, ax, ay, CURVE_SEGS, (px, py) =>
+          push(px, py, quadRun)
+        );
         lastCx = ax1;
         lastCy = ay1;
         lastWasCubic = false;
@@ -376,7 +416,10 @@ export function parseSvgPath2D(d: string): { points: THREE.Vector2[]; closed: bo
         const ay1 = lastWasQuad ? 2 * cy - lastCy : cy;
         const ax = rel ? cx + x : x;
         const ay = rel ? cy + y : y;
-        sampleQuadratic(cx, cy, ax1, ay1, ax, ay, CURVE_SEGS, push);
+        if (!lastWasQuad) quadRun = ++curveRun;
+        sampleQuadratic(cx, cy, ax1, ay1, ax, ay, CURVE_SEGS, (px, py) =>
+          push(px, py, quadRun)
+        );
         lastCx = ax1;
         lastCy = ay1;
         lastWasCubic = false;
@@ -395,7 +438,10 @@ export function parseSvgPath2D(d: string): { points: THREE.Vector2[]; closed: bo
         const y = readNum();
         const ax = rel ? cx + x : x;
         const ay = rel ? cy + y : y;
-        sampleArc(cx, cy, rx, ry, rot, large, sweep, ax, ay, CURVE_SEGS, push);
+        const arcRun = ++curveRun;
+        sampleArc(cx, cy, rx, ry, rot, large, sweep, ax, ay, CURVE_SEGS, (px, py) =>
+          push(px, py, arcRun)
+        );
         lastWasCubic = false;
         lastWasQuad = false;
         break;
@@ -420,15 +466,19 @@ export function parseSvgPath2D(d: string): { points: THREE.Vector2[]; closed: bo
     points[0]!.distanceToSquared(points[points.length - 1]!) < 1e-12
   ) {
     points.pop();
+    if (edgeGroups.length > points.length - 1) edgeGroups.pop();
     closed = true;
   }
-  return { points, closed };
+  if (closed && points.length >= 2 && edgeGroups.length === points.length - 1) {
+    appendClosingEdgeGroup(edgeGroups);
+  }
+  return { points, closed, edgeGroups };
 }
 
 function shapeToPolyline2D(
   shape: Record<string, Value>,
   circleSegs: number
-): { points: THREE.Vector2[]; closed: boolean } | null {
+): ParsedPolyline2D | null {
   const tag = typeof shape.tag === "string" ? shape.tag : "";
 
   if (tag === "path") {
@@ -447,7 +497,8 @@ function shapeToPolyline2D(
       const a = (i / circleSegs) * Math.PI * 2;
       points.push(new THREE.Vector2(cx + Math.cos(a) * r, cy + Math.sin(a) * r));
     }
-    return { points, closed: true };
+    // One closed curve run — fully smooth.
+    return { points, closed: true, edgeGroups: Array(points.length).fill(1) };
   }
 
   if (tag === "ellipse") {
@@ -460,7 +511,7 @@ function shapeToPolyline2D(
       const a = (i / circleSegs) * Math.PI * 2;
       points.push(new THREE.Vector2(cx + Math.cos(a) * rx, cy + Math.sin(a) * ry));
     }
-    return { points, closed: true };
+    return { points, closed: true, edgeGroups: Array(points.length).fill(1) };
   }
 
   if (tag === "rect") {
@@ -476,6 +527,7 @@ function shapeToPolyline2D(
         new THREE.Vector2(x, y + h),
       ],
       closed: true,
+      edgeGroups: [0, 0, 0, 0],
     };
   }
 
@@ -505,7 +557,8 @@ function shapeToPolyline2D(
       points.pop();
       closed = true;
     }
-    return { points, closed };
+    const edgeCount = closed ? points.length : Math.max(0, points.length - 1);
+    return { points, closed, edgeGroups: Array(edgeCount).fill(0) };
   }
 
   return null;
@@ -514,13 +567,32 @@ function shapeToPolyline2D(
 export type Section2DParsed = Section2D & {
   /** Shape tag (`path` / `circle` / …). */
   tag: string;
+  /**
+   * Per profile edge: `0` = hard line; `>0` = curve-run id.
+   * Length = closed ? ring.length : ring.length - 1.
+   */
+  edgeGroups: number[];
 };
 
 export type SectionPolyline3D = {
   points: THREE.Vector3[];
   closed: boolean;
   tag: string;
+  /** See `Section2DParsed.edgeGroups`. */
+  edgeGroups: number[];
 };
+
+/** True when both edges belong to the same curve run (smooth join). */
+export function edgesShareSmoothGroup(
+  edgeGroups: number[] | undefined,
+  ePrev: number,
+  eNext: number
+): boolean {
+  if (!edgeGroups) return false;
+  const a = edgeGroups[ePrev] ?? 0;
+  const b = edgeGroups[eNext] ?? 0;
+  return a > 0 && a === b;
+}
 
 /** All SVG shapes in a core `section` map → 2D polylines (document order). */
 export function parseSectionShapes2D(
@@ -538,7 +610,12 @@ export function parseSectionShapes2D(
     const poly = shapeToPolyline2D(shape, circleSegs);
     if (!poly || poly.points.length < 2) continue;
     const tag = typeof shape.tag === "string" ? shape.tag : "";
-    out.push({ ring: poly.points, closed: poly.closed, tag });
+    out.push({
+      ring: poly.points,
+      closed: poly.closed,
+      tag,
+      edgeGroups: poly.edgeGroups.slice(),
+    });
   }
   return out;
 }
@@ -560,16 +637,21 @@ function mapShapeToPolyline3D(
   const points = sec2d.ring.map((uv) =>
     frame.origin.clone().addScaledVector(frame.x, uv.x).addScaledVector(frame.y, uv.y)
   );
+  const edgeGroups = sec2d.edgeGroups.slice();
   let closed = sec2d.closed || forceClosed;
   if (
     points.length >= 2 &&
     points[0]!.distanceToSquared(points[points.length - 1]!) < 1e-12
   ) {
     points.pop();
+    if (edgeGroups.length > points.length - 1) edgeGroups.pop();
     closed = true;
   }
+  if (closed && points.length >= 2 && edgeGroups.length === points.length - 1) {
+    appendClosingEdgeGroup(edgeGroups);
+  }
   return points.length >= 2
-    ? { points, closed, tag: sec2d.tag }
+    ? { points, closed, tag: sec2d.tag, edgeGroups }
     : null;
 }
 
@@ -695,15 +777,20 @@ export function sectionToRevolvePolylines3D(
       if (xf) p.applyMatrix4(xf);
       return p;
     });
+    const edgeGroups = s.edgeGroups.slice();
     let closed = s.closed || forceClosed;
     if (
       points.length >= 2 &&
       points[0]!.distanceToSquared(points[points.length - 1]!) < 1e-12
     ) {
       points.pop();
+      if (edgeGroups.length > points.length - 1) edgeGroups.pop();
       closed = true;
     }
-    if (points.length >= 2) out.push({ points, closed, tag: s.tag });
+    if (closed && points.length >= 2 && edgeGroups.length === points.length - 1) {
+      appendClosingEdgeGroup(edgeGroups);
+    }
+    if (points.length >= 2) out.push({ points, closed, tag: s.tag, edgeGroups });
   }
   return out;
 }

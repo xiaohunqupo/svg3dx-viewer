@@ -2,8 +2,10 @@ import * as THREE from "three";
 import type { Value } from "./types.js";
 import { pointsFromValue } from "./sweep.js";
 import {
+  edgesShareSmoothGroup,
   shapeAllowsRevolveCaps,
   sectionToPolylines3D,
+  sectionToPolyline3D,
   sectionToRevolvePolylines3D,
   sectionToRing3D,
   type SectionPolyline3D,
@@ -239,19 +241,15 @@ function revolveOneProfile(
   };
 
   /**
-   * Outward normal for a surface of revolution of a profile edge.
-   * In the (r,z) half-plane, CCW profile → outward 2D normal (dz, -dr);
-   * lift to 3D as  dz·radialHat − dr·axis.
+   * Lift a (r,z)-plane outward normal (nr, nz) to 3D at point p:
+   * n = nr·radialHat + nz·axis.
+   * For a CCW profile edge, (nr, nz) = (dz, −dr).
    */
-  const stripNormal = (
+  const liftRzNormal = (
     p: THREE.Vector3,
-    r0: number,
-    z0: number,
-    r1: number,
-    z1: number
+    nr: number,
+    nz: number
   ): THREE.Vector3 => {
-    const dr = r1 - r0;
-    const dz = z1 - z0;
     const v = p.clone().sub(axisOrigin);
     const axial = axis.dot(v);
     const radial = v.addScaledVector(axis, -axial);
@@ -261,8 +259,8 @@ function revolveOneProfile(
         ? radial.multiplyScalar(1 / rLen)
         : new THREE.Vector3(1, 0, 0);
     const n = new THREE.Vector3()
-      .addScaledVector(radialHat, dz)
-      .addScaledVector(axis, -dr);
+      .addScaledVector(radialHat, nr)
+      .addScaledVector(axis, nz);
     if (n.lengthSq() < 1e-16) return radialHat.clone();
     return n.normalize();
   };
@@ -280,11 +278,9 @@ function revolveOneProfile(
   }
   const ccw = areaRz >= 0;
 
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const indices: number[] = [];
-  let base = 0;
-
+  // Per-edge outward normals in the (r,z) half-plane (oriented CCW).
+  const edgeNr: number[] = [];
+  const edgeNz: number[] = [];
   for (let e = 0; e < profileEdges; e++) {
     const j0 = e;
     const j1 = closed ? (e + 1) % m : e + 1;
@@ -294,14 +290,64 @@ function revolveOneProfile(
     const z0 = ccw ? ra.z : rb.z;
     const r1 = ccw ? rb.r : ra.r;
     const z1 = ccw ? rb.z : ra.z;
+    const dr = r1 - r0;
+    const dz = z1 - z0;
+    const len = Math.hypot(dz, -dr);
+    if (len < 1e-12) {
+      edgeNr.push(1);
+      edgeNz.push(0);
+    } else {
+      edgeNr.push(dz / len);
+      edgeNz.push(-dr / len);
+    }
+  }
+
+  // Smooth only inside the same curve run (arc/C/Q…). Arc↔line joins stay hard.
+  const groups = poly.edgeGroups;
+
+  /** (r,z) normal at profile vertex `j` for strip `edge` (or hard-edge fallback). */
+  const vertexRzNormal = (
+    j: number,
+    edge: number
+  ): { nr: number; nz: number } => {
+    const hard = { nr: edgeNr[edge]!, nz: edgeNz[edge]! };
+    let ePrev = -1;
+    let eNext = -1;
+    if (closed) {
+      ePrev = (j - 1 + profileEdges) % profileEdges;
+      eNext = j % profileEdges;
+    } else {
+      if (j > 0) ePrev = j - 1;
+      if (j < profileEdges) eNext = j;
+    }
+    if (ePrev < 0 || eNext < 0) return hard;
+    if (!edgesShareSmoothGroup(groups, ePrev, eNext)) return hard;
+    const nr = edgeNr[ePrev]! + edgeNr[eNext]!;
+    const nz = edgeNz[ePrev]! + edgeNz[eNext]!;
+    const len = Math.hypot(nr, nz);
+    if (len < 1e-12) return hard;
+    return { nr: nr / len, nz: nz / len };
+  };
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  let base = 0;
+
+  for (let e = 0; e < profileEdges; e++) {
+    const j0 = e;
+    const j1 = closed ? (e + 1) % m : e + 1;
     const row0 = ccw ? j0 : j1;
     const row1 = ccw ? j1 : j0;
+    // Match strip row endpoints to the profile vertices they came from.
+    const nRz0 = vertexRzNormal(row0, e);
+    const nRz1 = vertexRzNormal(row1, e);
 
     for (let col = 0; col < cols; col++) {
       const p0 = at(row0, col);
       const p1 = at(row1, col);
-      const n0 = stripNormal(p0, r0, z0, r1, z1);
-      const n1 = stripNormal(p1, r0, z0, r1, z1);
+      const n0 = liftRzNormal(p0, nRz0.nr, nRz0.nz);
+      const n1 = liftRzNormal(p1, nRz1.nr, nRz1.nz);
       positions.push(p0.x, p0.y, p0.z, p1.x, p1.y, p1.z);
       normals.push(n0.x, n0.y, n0.z, n1.x, n1.y, n1.z);
     }
@@ -458,7 +504,8 @@ function sectionBasis(ring: THREE.Vector3[]): {
 function ensureCcw(
   ring: THREE.Vector3[],
   u: THREE.Vector3,
-  v: THREE.Vector3
+  v: THREE.Vector3,
+  edgeGroups?: number[]
 ): THREE.Vector3[] {
   const c = ringCentroid(ring);
   let area = 0;
@@ -467,25 +514,35 @@ function ensureCcw(
     const b = ring[(i + 1) % ring.length]!.clone().sub(c);
     area += a.dot(u) * b.dot(v) - a.dot(v) * b.dot(u);
   }
-  return area >= 0 ? ring : ring.slice().reverse();
+  if (area >= 0) return ring;
+  if (edgeGroups && edgeGroups.length === ring.length) edgeGroups.reverse();
+  return ring.slice().reverse();
 }
 
 /**
  * Densify a ring by splitting every edge into `perEdge` equal segments.
  * Original vertices (corners) are kept exactly — no polar chamfering.
+ * Edge groups are repeated per micro-edge so curve-run smoothing survives.
  */
-function densifyRing(ring: THREE.Vector3[], perEdge: number): THREE.Vector3[] {
+function densifyRing(
+  ring: THREE.Vector3[],
+  perEdge: number,
+  edgeGroups?: number[]
+): { points: THREE.Vector3[]; edgeGroups: number[] } {
   const div = Math.max(1, perEdge);
   const out: THREE.Vector3[] = [];
+  const groups: number[] = [];
   const n = ring.length;
   for (let i = 0; i < n; i++) {
     const a = ring[i]!;
     const b = ring[(i + 1) % n]!;
+    const g = edgeGroups?.[i] ?? 0;
     for (let k = 0; k < div; k++) {
       out.push(new THREE.Vector3().lerpVectors(a, b, k / div));
+      groups.push(g);
     }
   }
-  return out;
+  return { points: out, edgeGroups: groups };
 }
 
 /** Ray from `origin` in direction (cosθ·u + sinθ·v) → first hit on ring. */
@@ -558,10 +615,14 @@ export function buildExtrudeGeometry(
   dirVal: Value | undefined,
   length: number
 ): THREE.BufferGeometry | null {
-  const ring = sectionToRing3D(sectionVal, undefined, 32, {
+  const poly = sectionToPolyline3D(sectionVal, undefined, {
+    circleSegs: 32,
+    forceClosed: true,
     identityFrame: true,
   });
-  if (!ring) return null;
+  if (!poly || poly.points.length < 3) return null;
+  const ring = poly.points;
+  const groups = poly.edgeGroups;
 
   let dir = new THREE.Vector3(0, 0, 1);
   if (
@@ -576,24 +637,80 @@ export function buildExtrudeGeometry(
 
   const h = Math.max(length, 1e-6);
   const top = ring.map((p) => p.clone().addScaledVector(dir, h));
-  const mesh = new FlatMeshBuilder();
   const m = ring.length;
 
+  // Caps stay flat-shaded; sides use curve-run–aware smooth normals.
+  const caps = new FlatMeshBuilder();
   const o = ringCentroid(ring);
   for (let i = 0; i < m; i++) {
     const j = (i + 1) % m;
-    mesh.pushTri(o, ring[j]!, ring[i]!); // bottom −dir
+    caps.pushTri(o, ring[j]!, ring[i]!); // bottom −dir
   }
   const ot = o.clone().addScaledVector(dir, h);
   for (let i = 0; i < m; i++) {
     const j = (i + 1) % m;
-    mesh.pushTri(ot, top[i]!, top[j]!);
+    caps.pushTri(ot, top[i]!, top[j]!);
   }
+
+  // Outward side normals from edge × dir (ring assumed CCW about +dir).
+  const edgeN: THREE.Vector3[] = [];
   for (let i = 0; i < m; i++) {
     const j = (i + 1) % m;
-    mesh.pushQuad(ring[i]!, ring[j]!, top[j]!, top[i]!);
+    const e = new THREE.Vector3().subVectors(ring[j]!, ring[i]!);
+    const n = new THREE.Vector3().crossVectors(e, dir);
+    if (n.lengthSq() < 1e-16) n.copy(e).cross(new THREE.Vector3(0, 0, 1));
+    if (n.lengthSq() < 1e-16) n.set(1, 0, 0);
+    else n.normalize();
+    edgeN.push(n);
   }
-  return mesh.toGeometry();
+
+  const vertexSideNormal = (j: number, edge: number): THREE.Vector3 => {
+    const hard = edgeN[edge]!;
+    const ePrev = (j - 1 + m) % m;
+    const eNext = j % m;
+    if (!edgesShareSmoothGroup(groups, ePrev, eNext)) return hard.clone();
+    const n = edgeN[ePrev]!.clone().add(edgeN[eNext]!);
+    if (n.lengthSq() < 1e-16) return hard.clone();
+    return n.normalize();
+  };
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  let base = 0;
+  for (let i = 0; i < m; i++) {
+    const j = (i + 1) % m;
+    const n0 = vertexSideNormal(i, i);
+    const n1 = vertexSideNormal(j, i);
+    const p0 = ring[i]!;
+    const p1 = ring[j]!;
+    const p2 = top[j]!;
+    const p3 = top[i]!;
+    // Quad verts: bottom i, bottom j, top j, top i — duplicate for hard edges.
+    positions.push(
+      p0.x, p0.y, p0.z,
+      p1.x, p1.y, p1.z,
+      p2.x, p2.y, p2.z,
+      p3.x, p3.y, p3.z
+    );
+    normals.push(
+      n0.x, n0.y, n0.z,
+      n1.x, n1.y, n1.z,
+      n1.x, n1.y, n1.z,
+      n0.x, n0.y, n0.z
+    );
+    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    base += 4;
+  }
+
+  const side = new THREE.BufferGeometry();
+  side.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  side.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  side.setIndex(indices);
+
+  const capGeom = caps.toGeometry();
+  if (!capGeom) return side;
+  return mergeGeometriesKeepNormals(side, capGeom);
 }
 
 /** Loft blend law: remap t∈[0,1] → s∈[0,1]. Unknown → linear. */
@@ -620,10 +737,9 @@ function applyLoftBlend(t: number, blend: string): number {
  * Shape: fewest-vertex ring is the driver (keeps true corners via edge densify);
  * other sections are matched by polar angle.
  *
- * Lighting: one continuous side mesh (shared verts around the perimeter) so
- * shading blends across panel seams — important for rect↔circle (天圆地方).
+ * Lighting: side strips use path edge-groups — smooth inside a curve run,
+ * hard at arc↔line joins (same rule as extrude / revolve). Caps stay flat.
  * Intermediate sections densify along the loft so non-planar quads don't facet.
- * Caps stay flat-shaded and hard-edged against the side.
  * `blend` remaps the section-to-section parameter (趋近律).
  */
 export function buildLoftGeometry(
@@ -636,27 +752,38 @@ export function buildLoftGeometry(
   const blend =
     typeof blendRaw === "string" ? blendRaw.toLowerCase() : "linear";
 
-  const rawRings: THREE.Vector3[][] = [];
+  const rawPolys: SectionPolyline3D[] = [];
   for (const p of sectionsVal) {
     // Draft 0.2 section pose is `s3dx:transform` only — same as extrude.
-    const ring = sectionToRing3D(p as Value, undefined, 64, {
+    const poly = sectionToPolyline3D(p as Value, undefined, {
+      circleSegs: 64,
+      forceClosed: true,
       identityFrame: true,
     });
-    if (!ring) return null;
-    rawRings.push(ring);
+    if (!poly || poly.points.length < 3) return null;
+    rawPolys.push(poly);
   }
 
-  const basis = sectionBasis(rawRings[0]!);
-  const oriented = rawRings.map((r) => ensureCcw(r, basis.u, basis.v));
+  const basis = sectionBasis(rawPolys[0]!.points);
+  const orientedPts: THREE.Vector3[][] = [];
+  const orientedGroups: number[][] = [];
+  for (const poly of rawPolys) {
+    const groups = poly.edgeGroups.slice();
+    const pts = ensureCcw(poly.points, basis.u, basis.v, groups);
+    orientedPts.push(pts);
+    orientedGroups.push(groups);
+  }
 
   let driverIdx = 0;
-  for (let i = 1; i < oriented.length; i++) {
-    if (oriented[i]!.length < oriented[driverIdx]!.length) driverIdx = i;
+  for (let i = 1; i < orientedPts.length; i++) {
+    if (orientedPts[i]!.length < orientedPts[driverIdx]!.length) driverIdx = i;
   }
-  const driver = oriented[driverIdx]!;
+  const driver = orientedPts[driverIdx]!;
   const nEdges = driver.length;
   const perEdge = Math.max(16, Math.ceil(96 / Math.max(nEdges, 1)));
-  const driverDense = densifyRing(driver, perEdge);
+  const dense = densifyRing(driver, perEdge, orientedGroups[driverIdx]);
+  const driverDense = dense.points;
+  const groups = dense.edgeGroups;
   const count = driverDense.length;
   const driverCenter = ringCentroid(driver);
 
@@ -668,7 +795,7 @@ export function buildLoftGeometry(
     while (angles[i]! - angles[i - 1]! < -Math.PI) angles[i]! += Math.PI * 2;
   }
 
-  const rings: THREE.Vector3[][] = oriented.map((r, idx) => {
+  const rings: THREE.Vector3[][] = orientedPts.map((r, idx) => {
     if (idx === driverIdx) return driverDense;
     const c = ringCentroid(r);
     return angles.map((theta) => hitRingAtAngle(r, c, basis.u, basis.v, theta));
@@ -710,37 +837,68 @@ export function buildLoftGeometry(
   skin.push(rings[S - 1]!.map((p) => p.clone()));
 
   const rows = skin.length;
-  const positions: number[] = [];
-  const indices: number[] = [];
-  for (let s = 0; s < rows; s++) {
-    for (let i = 0; i < count; i++) {
-      const p = skin[s]![i]!;
-      positions.push(p.x, p.y, p.z);
-    }
+
+  // Mid-row profile edge normals (outward) for curve-run smoothing.
+  const mid = skin[Math.floor(rows / 2)]!;
+  const loftAxis = new THREE.Vector3()
+    .subVectors(skin[rows - 1]![0]!, skin[0]![0]!)
+    .normalize();
+  if (loftAxis.lengthSq() < 1e-12) loftAxis.set(0, 0, 1);
+  const edgeN: THREE.Vector3[] = [];
+  for (let i = 0; i < count; i++) {
+    const j = (i + 1) % count;
+    const e = new THREE.Vector3().subVectors(mid[j]!, mid[i]!);
+    const n = new THREE.Vector3().crossVectors(e, loftAxis);
+    if (n.lengthSq() < 1e-16) n.set(1, 0, 0);
+    else n.normalize();
+    edgeN.push(n);
   }
-  // Continuous around: last sample shares verts with first — no hard panel seams.
-  for (let s = 0; s < rows - 1; s++) {
-    for (let i = 0; i < count; i++) {
-      const j = (i + 1) % count;
-      const a = s * count + i;
-      const b = s * count + j;
-      const c = (s + 1) * count + j;
-      const d = (s + 1) * count + i;
+  const vertexSideNormal = (j: number, edge: number): THREE.Vector3 => {
+    const hard = edgeN[edge]!;
+    const ePrev = (j - 1 + count) % count;
+    const eNext = j % count;
+    if (!edgesShareSmoothGroup(groups, ePrev, eNext)) return hard.clone();
+    const n = edgeN[ePrev]!.clone().add(edgeN[eNext]!);
+    if (n.lengthSq() < 1e-16) return hard.clone();
+    return n.normalize();
+  };
+
+  // Per profile-edge strips so hard joins can keep distinct normals.
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  let base = 0;
+  for (let i = 0; i < count; i++) {
+    const j = (i + 1) % count;
+    const n0 = vertexSideNormal(i, i);
+    const n1 = vertexSideNormal(j, i);
+    for (let s = 0; s < rows; s++) {
+      const p0 = skin[s]![i]!;
+      const p1 = skin[s]![j]!;
+      positions.push(p0.x, p0.y, p0.z, p1.x, p1.y, p1.z);
+      normals.push(n0.x, n0.y, n0.z, n1.x, n1.y, n1.z);
+    }
+    for (let s = 0; s < rows - 1; s++) {
+      const a = base + s * 2;
+      const b = base + s * 2 + 1;
+      const c = base + (s + 1) * 2 + 1;
+      const d = base + (s + 1) * 2;
       indices.push(a, b, c, a, c, d);
     }
+    base += rows * 2;
   }
 
   const side = new THREE.BufferGeometry();
   side.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  side.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
   side.setIndex(indices);
-  side.computeVertexNormals();
 
   if (!solid) return side;
 
   // Caps from original (undensified) rings — flat, true polygon/circle silhouette.
   const caps = new FlatMeshBuilder();
-  const first = oriented[0]!;
-  const last = oriented[oriented.length - 1]!;
+  const first = orientedPts[0]!;
+  const last = orientedPts[orientedPts.length - 1]!;
   const c0 = ringCentroid(first);
   const cN = ringCentroid(last);
   for (let i = 0; i < first.length; i++) {
