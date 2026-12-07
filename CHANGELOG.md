@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-07
+
+Depends on `svg3dx-ffi-wasm@^0.2.5`.
+
 ### Changed
 
 - `createViewer` marks the host container with `.svg3dx-viewer-root`; chrome CSS is scoped under that class
