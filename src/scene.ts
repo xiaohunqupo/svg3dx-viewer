@@ -430,6 +430,20 @@ export class Svg3dxViewer {
     }
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
+    // Degenerate / NaN bounds (e.g. a bad mesh slipped through) → safe empty pose.
+    if (
+      ![center.x, center.y, center.z, size.x, size.y, size.z].every(Number.isFinite)
+    ) {
+      return {
+        center: new THREE.Vector3(0, 0, 0),
+        eye,
+        dist: 10,
+        radius: 0,
+        near: 0.1,
+        far: 10000,
+        empty: true,
+      };
+    }
     const radius = Math.max(size.length() * 0.5, 1e-3);
     const fov = THREE.MathUtils.degToRad(camera.fov);
     const aspect = Math.max(camera.aspect || 1, 1e-4);
@@ -536,7 +550,12 @@ function expandVisibleBounds(box: THREE.Box3, object: THREE.Object3D): void {
     if (!geometry.boundingBox) geometry.computeBoundingBox();
     if (geometry.boundingBox && !geometry.boundingBox.isEmpty()) {
       _fitBox.copy(geometry.boundingBox).applyMatrix4(object.matrixWorld);
-      box.union(_fitBox);
+      const { min, max } = _fitBox;
+      if (
+        [min.x, min.y, min.z, max.x, max.y, max.z].every(Number.isFinite)
+      ) {
+        box.union(_fitBox);
+      }
     }
   }
   for (const child of object.children) expandVisibleBounds(box, child);

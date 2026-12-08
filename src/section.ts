@@ -148,6 +148,13 @@ function sampleArc(
   segs: number,
   out: (px: number, py: number) => void
 ): void {
+  if (
+    ![x0, y0, rx, ry, xAxisRotDeg, x, y].every(Number.isFinite) ||
+    !Number.isFinite(segs)
+  ) {
+    out(Number.NaN, Number.NaN);
+    return;
+  }
   if (rx === 0 || ry === 0) {
     out(x, y);
     return;
@@ -275,7 +282,14 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
   };
 
   /** `group`: 0 = hard line edge; >0 = curve-run id for this new edge. */
+  let invalid = false;
   const push = (x: number, y: number, group: number) => {
+    // Mis-expanded path `d` (e.g. bare `var(--H) - var(--D1)/2` without calc)
+    // can yield NaN from arc math; refuse the whole path so solids skip the tag.
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      invalid = true;
+      return;
+    }
     cx = x;
     cy = y;
     const last = points[points.length - 1];
@@ -468,6 +482,9 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
     points.pop();
     if (edgeGroups.length > points.length - 1) edgeGroups.pop();
     closed = true;
+  }
+  if (invalid) {
+    return { points: [], closed: false, edgeGroups: [] };
   }
   if (closed && points.length >= 2 && edgeGroups.length === points.length - 1) {
     appendClosingEdgeGroup(edgeGroups);
@@ -687,7 +704,9 @@ export function sectionToPolylines3D(
         points: poly.points.map((p) => p.clone().applyMatrix4(xf)),
       };
     }
-    if (poly) out.push(poly);
+    if (poly && poly.points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z))) {
+      out.push(poly);
+    }
   }
   return out;
 }
@@ -790,7 +809,12 @@ export function sectionToRevolvePolylines3D(
     if (closed && points.length >= 2 && edgeGroups.length === points.length - 1) {
       appendClosingEdgeGroup(edgeGroups);
     }
-    if (points.length >= 2) out.push({ points, closed, tag: s.tag, edgeGroups });
+    if (
+      points.length >= 2 &&
+      points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z))
+    ) {
+      out.push({ points, closed, tag: s.tag, edgeGroups });
+    }
   }
   return out;
 }

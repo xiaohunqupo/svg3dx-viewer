@@ -2177,6 +2177,7 @@ export class EmbedViewer {
     if (!this.planeHelper && !this.axesHelper) return;
     this.syncHelperFrame();
     const planeSize = this.screenHelperPlaneSize();
+    if (!Number.isFinite(planeSize) || planeSize <= 0) return;
     if (this.planeHelper) {
       this.planeHelper.scale.setScalar(planeSize / PLANE_UNIT);
       if (this.planeHelperVisible) this.planeHelper.syncScaleBar(planeSize);
@@ -2217,11 +2218,13 @@ export class EmbedViewer {
       this.camera.position.distanceTo(this.helperAnchor),
       1e-4
     );
+    if (!Number.isFinite(dist)) return PLANE_UNIT;
     const vFov = THREE.MathUtils.degToRad(this.camera.fov);
     const viewH = 2 * dist * Math.tan(vFov * 0.5);
     const viewW = viewH * Math.max(this.camera.aspect, 1e-4);
     const shorter = Math.min(viewW, viewH);
-    return Math.max(shorter * PLANE_SCREEN_FRACTION, 1e-3);
+    const size = Math.max(shorter * PLANE_SCREEN_FRACTION, 1e-3);
+    return Number.isFinite(size) ? size : PLANE_UNIT;
   }
 
   dispose(): void {

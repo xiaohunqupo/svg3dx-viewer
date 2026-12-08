@@ -696,6 +696,13 @@ export function buildExtrudeGeometry(
   });
   if (!poly || poly.points.length < 3) return null;
   const ring = poly.points;
+  if (
+    !ring.every(
+      (p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z)
+    )
+  ) {
+    return null;
+  }
   const groups = poly.edgeGroups;
 
   let dir = new THREE.Vector3(0, 0, 1);
