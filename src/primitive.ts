@@ -60,7 +60,7 @@ function settleZBottomAtOrigin(geometry: THREE.BufferGeometry, height: number): 
   geometry.translate(0, 0, height / 2);
 }
 
-/** Cylinder/cone along +Z with bottom at origin (Three.js Y-up source). */
+/** Cylinder along +Z with bottom at origin (Three.js Y-up source). */
 function buildZAxisCylinderGeometry(
   radiusBottom: number,
   radiusTop: number,
@@ -79,6 +79,130 @@ function buildZAxisCylinderGeometry(
   return geometry;
 }
 
+/**
+ * Near-cylinders are fine at 32; sharp tapers need more azimuth samples or
+ * facet ridges show even with correct shared vertex normals.
+ */
+function coneRadialSegments(radiusBottom: number, radiusTop: number): number {
+  const hi = Math.max(radiusBottom, radiusTop, 1e-9);
+  const lo = Math.min(radiusBottom, radiusTop);
+  const ratio = lo <= 1e-12 ? Infinity : hi / lo;
+  if (ratio <= 1.25) return 32;
+  if (ratio <= 3) return 48;
+  if (ratio <= 10) return 64;
+  return 96;
+}
+
+/**
+ * Z-up cone / frustum: bottom at z=0, top at z=height.
+ *
+ * Analytical side normals (smooth around θ). Caps are hard-edged (duplicate
+ * rim verts). Tips use a shared min-radius ring — never a per-sector apex fan —
+ * plus a few height stacks so tip quads stay well-conditioned.
+ */
+function buildZAxisConeGeometry(
+  radiusBottom: number,
+  radiusTop: number,
+  height: number,
+  radialSegments?: number
+): THREE.BufferGeometry {
+  const h = Math.max(height, 1e-6);
+  const rb = Math.max(radiusBottom, 0);
+  const rt = Math.max(radiusTop, 0);
+  const segs = Math.max(3, radialSegments ?? coneRadialSegments(rb, rt));
+  // Side tip thinner than ~1% of radius → zero-area strip triangles and flat
+  // shading artifacts. Treat as pointed: tip ring + no cap (avoids rim mismatch).
+  const minSideR = Math.max(Math.max(rb, rt, 1) * 0.01, h * 1e-3, 1e-3);
+  const pointedTop = rt <= minSideR;
+  const pointedBottom = rb <= minSideR;
+  const rbSide = pointedBottom ? minSideR : rb;
+  const rtSide = pointedTop ? minSideR : rt;
+
+  const genLen = Math.hypot(h, rbSide - rtSide);
+  const nr = genLen > 1e-12 ? h / genLen : 1;
+  const nz = genLen > 1e-12 ? (rbSide - rtSide) / genLen : 0;
+
+  const taper = Math.abs(rbSide - rtSide) / Math.max(rbSide, rtSide, 1e-9);
+  const stacks = Math.max(1, Math.min(8, Math.ceil(1 + taper * 4)));
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+
+  const push = (
+    x: number,
+    y: number,
+    z: number,
+    nx: number,
+    ny: number,
+    nz_: number
+  ): number => {
+    const i = positions.length / 3;
+    positions.push(x, y, z);
+    normals.push(nx, ny, nz_);
+    return i;
+  };
+
+  const rings: number[][] = [];
+  for (let iz = 0; iz <= stacks; iz++) {
+    const t = iz / stacks;
+    const z = t * h;
+    const r = rbSide + (rtSide - rbSide) * t;
+    const ring: number[] = [];
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const c = Math.cos(a);
+      const s = Math.sin(a);
+      ring.push(push(r * c, r * s, z, nr * c, nr * s, nz));
+    }
+    rings.push(ring);
+  }
+  for (let iz = 0; iz < stacks; iz++) {
+    const ring0 = rings[iz]!;
+    const ring1 = rings[iz + 1]!;
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      const i00 = ring0[i]!;
+      const i10 = ring0[j]!;
+      const i11 = ring1[j]!;
+      const i01 = ring1[i]!;
+      indices.push(i00, i10, i11, i00, i11, i01);
+    }
+  }
+
+  if (!pointedBottom) {
+    const cBottom = push(0, 0, 0, 0, 0, -1);
+    const rim: number[] = [];
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      rim.push(push(rb * Math.cos(a), rb * Math.sin(a), 0, 0, 0, -1));
+    }
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      indices.push(cBottom, rim[j]!, rim[i]!);
+    }
+  }
+
+  if (!pointedTop) {
+    const cTop = push(0, 0, h, 0, 0, 1);
+    const rim: number[] = [];
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      rim.push(push(rt * Math.cos(a), rt * Math.sin(a), h, 0, 0, 1));
+    }
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      indices.push(cTop, rim[i]!, rim[j]!);
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  geom.setIndex(indices);
+  return geom;
+}
+
 function vec3(
   v: Value | undefined,
   fallback: [number, number, number] = [0, 0, 0]
@@ -94,7 +218,7 @@ function vec3(
   return new THREE.Vector3(...fallback);
 }
 
-/** Align a Y-up cylinder/cone so its axis runs from `from` to `to`. */
+/** Align a Y-up cylinder so its axis runs from `from` to `to`. */
 function alignAxisY(
   geometry: THREE.BufferGeometry,
   from: THREE.Vector3,
@@ -359,6 +483,8 @@ export function buildPrimitive(
     case "cone": {
       const bottomD = num(param(params, "bottomDiameter"), 1);
       const topD = num(param(params, "topDiameter"), 0);
+      const rb = bottomD / 2;
+      const rt = topD / 2;
       if (
         hasParam(params, "bottomCenterPt") ||
         hasParam(params, "topCenterPt")
@@ -366,11 +492,13 @@ export function buildPrimitive(
         const bottom = vec3(param(params, "bottomCenterPt"));
         const top = vec3(param(params, "topCenterPt"), [0, 0, 1]);
         const height = bottom.distanceTo(top) || 1;
-        geometry = new THREE.CylinderGeometry(topD / 2, bottomD / 2, height, 32);
-        alignAxisY(geometry, bottom, top);
+        // Builder is bottom-at-z=0; alignAxisZ expects a centered Z-up solid.
+        geometry = buildZAxisConeGeometry(rb, rt, height);
+        geometry.translate(0, 0, -height / 2);
+        alignAxisZ(geometry, bottom, top);
       } else {
         const height = num(param(params, "height"), 1);
-        geometry = buildZAxisCylinderGeometry(bottomD / 2, topD / 2, height);
+        geometry = buildZAxisConeGeometry(rb, rt, height);
       }
       break;
     }
