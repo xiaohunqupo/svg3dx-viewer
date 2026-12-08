@@ -522,27 +522,101 @@ function ensureCcw(
 /**
  * Densify a ring by splitting every edge into `perEdge` equal segments.
  * Original vertices (corners) are kept exactly — no polar chamfering.
- * Edge groups are repeated per micro-edge so curve-run smoothing survives.
+ *
+ * Edge groups: curve runs (`>0`) are preserved. With `softLineEdges`, each
+ * original line edge (`0`) gets its own positive run id so densified samples
+ * on one face shade smoothly (needed for rect→circle loft) while corners
+ * between different segs stay hard.
  */
 function densifyRing(
   ring: THREE.Vector3[],
   perEdge: number,
-  edgeGroups?: number[]
+  edgeGroups?: number[],
+  softLineEdges = false
 ): { points: THREE.Vector3[]; edgeGroups: number[] } {
   const div = Math.max(1, perEdge);
   const out: THREE.Vector3[] = [];
   const groups: number[] = [];
   const n = ring.length;
+  let maxCurve = 0;
+  if (softLineEdges && edgeGroups) {
+    for (const g of edgeGroups) if (g > maxCurve) maxCurve = g;
+  }
+  let nextLineRun = maxCurve;
   for (let i = 0; i < n; i++) {
     const a = ring[i]!;
     const b = ring[(i + 1) % n]!;
-    const g = edgeGroups?.[i] ?? 0;
+    const raw = edgeGroups?.[i] ?? 0;
+    let g = raw;
+    if (softLineEdges) {
+      // Unique soft run per original line edge; keep shared curve-run ids.
+      g = raw > 0 ? raw : ++nextLineRun;
+    }
     for (let k = 0; k < div; k++) {
       out.push(new THREE.Vector3().lerpVectors(a, b, k / div));
       groups.push(g);
     }
   }
   return { points: out, edgeGroups: groups };
+}
+
+/**
+ * Best cyclic start index so `target[(i+rot)%n]` lines up with `driver[i]`
+ * (by polar angle about each centroid). Used before edge-wise loft matching.
+ */
+function bestRingRotation(
+  driver: THREE.Vector3[],
+  target: THREE.Vector3[],
+  u: THREE.Vector3,
+  v: THREE.Vector3
+): number {
+  const n = driver.length;
+  if (target.length !== n || n === 0) return 0;
+  const cd = ringCentroid(driver);
+  const ct = ringCentroid(target);
+  const angD = driver.map((p) => polarAngle(p, cd, u, v));
+  const angT = target.map((p) => polarAngle(p, ct, u, v));
+  let bestRot = 0;
+  let bestScore = Infinity;
+  for (let rot = 0; rot < n; rot++) {
+    let score = 0;
+    for (let i = 0; i < n; i++) {
+      let d = angD[i]! - angT[(i + rot) % n]!;
+      while (d > Math.PI) d -= Math.PI * 2;
+      while (d < -Math.PI) d += Math.PI * 2;
+      score += d * d;
+    }
+    if (score < bestScore) {
+      bestScore = score;
+      bestRot = rot;
+    }
+  }
+  return bestRot;
+}
+
+/**
+ * Same vertex count: densify `target` edge-by-edge in lockstep with `driver`
+ * so corners map to corners (fixes twisted rect↔rect loft from polar matching).
+ */
+function densifyRingMatchedToDriver(
+  driver: THREE.Vector3[],
+  target: THREE.Vector3[],
+  perEdge: number,
+  u: THREE.Vector3,
+  v: THREE.Vector3
+): THREE.Vector3[] {
+  const n = driver.length;
+  const rot = bestRingRotation(driver, target, u, v);
+  const div = Math.max(1, perEdge);
+  const out: THREE.Vector3[] = [];
+  for (let i = 0; i < n; i++) {
+    const b0 = target[(i + rot) % n]!;
+    const b1 = target[(i + rot + 1) % n]!;
+    for (let k = 0; k < div; k++) {
+      out.push(new THREE.Vector3().lerpVectors(b0, b1, k / div));
+    }
+  }
+  return out;
 }
 
 /** Ray from `origin` in direction (cosθ·u + sinθ·v) → first hit on ring. */
@@ -734,11 +808,15 @@ function applyLoftBlend(t: number, blend: string): number {
 /**
  * Loft / thru-sections between ≥2 sections (each carries its own pose).
  *
- * Shape: fewest-vertex ring is the driver (keeps true corners via edge densify);
- * other sections are matched by polar angle.
+ * Shape: fewest-vertex ring is the driver (keeps true corners via edge densify).
+ * Same vertex count (e.g. rect↔rect): match edge-by-edge so corners stay
+ * aligned — polar rays twist when aspect ratios differ. Different counts
+ * (e.g. rect↔circle): match by polar angle.
  *
- * Lighting: side strips use path edge-groups — smooth inside a curve run,
- * hard at arc↔line joins (same rule as extrude / revolve). Caps stay flat.
+ * Lighting: along the loft, normals follow the morphing skin (∂profile × ∂loft).
+ * Around the profile: each original seg is one soft run after densify (so
+ * rect→circle side panels shade smoothly); joins between segs / arc↔line stay
+ * hard. Arc curve-runs remain soft across their samples. Caps stay flat.
  * Intermediate sections densify along the loft so non-planar quads don't facet.
  * `blend` remaps the section-to-section parameter (趋近律).
  */
@@ -765,23 +843,29 @@ export function buildLoftGeometry(
   }
 
   const basis = sectionBasis(rawPolys[0]!.points);
-  const orientedPts: THREE.Vector3[][] = [];
+  const oriented: THREE.Vector3[][] = [];
   const orientedGroups: number[][] = [];
   for (const poly of rawPolys) {
     const groups = poly.edgeGroups.slice();
-    const pts = ensureCcw(poly.points, basis.u, basis.v, groups);
-    orientedPts.push(pts);
+    oriented.push(ensureCcw(poly.points, basis.u, basis.v, groups));
     orientedGroups.push(groups);
   }
 
   let driverIdx = 0;
-  for (let i = 1; i < orientedPts.length; i++) {
-    if (orientedPts[i]!.length < orientedPts[driverIdx]!.length) driverIdx = i;
+  for (let i = 1; i < oriented.length; i++) {
+    if (oriented[i]!.length < oriented[driverIdx]!.length) driverIdx = i;
   }
-  const driver = orientedPts[driverIdx]!;
+  const driver = oriented[driverIdx]!;
   const nEdges = driver.length;
   const perEdge = Math.max(16, Math.ceil(96 / Math.max(nEdges, 1)));
-  const dense = densifyRing(driver, perEdge, orientedGroups[driverIdx]);
+  // softLineEdges: one smooth run per original seg so densified panels
+  // (rect→circle morph) aren't faceted; corners between segs stay hard.
+  const dense = densifyRing(
+    driver,
+    perEdge,
+    orientedGroups[driverIdx],
+    true
+  );
   const driverDense = dense.points;
   const groups = dense.edgeGroups;
   const count = driverDense.length;
@@ -795,8 +879,12 @@ export function buildLoftGeometry(
     while (angles[i]! - angles[i - 1]! < -Math.PI) angles[i]! += Math.PI * 2;
   }
 
-  const rings: THREE.Vector3[][] = orientedPts.map((r, idx) => {
+  const rings: THREE.Vector3[][] = oriented.map((r, idx) => {
     if (idx === driverIdx) return driverDense;
+    // Same topology: edge-param match (corner→corner). Else polar (天圆地方).
+    if (r.length === driver.length) {
+      return densifyRingMatchedToDriver(driver, r, perEdge, basis.u, basis.v);
+    }
     const c = ringCentroid(r);
     return angles.map((theta) => hitRingAtAngle(r, c, basis.u, basis.v, theta));
   });
@@ -838,43 +926,63 @@ export function buildLoftGeometry(
 
   const rows = skin.length;
 
-  // Mid-row profile edge normals (outward) for curve-run smoothing.
-  const mid = skin[Math.floor(rows / 2)]!;
-  const loftAxis = new THREE.Vector3()
-    .subVectors(skin[rows - 1]![0]!, skin[0]![0]!)
-    .normalize();
-  if (loftAxis.lengthSq() < 1e-12) loftAxis.set(0, 0, 1);
-  const edgeN: THREE.Vector3[] = [];
-  for (let i = 0; i < count; i++) {
-    const j = (i + 1) % count;
-    const e = new THREE.Vector3().subVectors(mid[j]!, mid[i]!);
-    const n = new THREE.Vector3().crossVectors(e, loftAxis);
+  /** Outward normal for profile edge `e` at loft row `s`, vertex `vi` on that edge. */
+  const edgeNormalAt = (
+    s: number,
+    e: number,
+    vi: number
+  ): THREE.Vector3 => {
+    const j = (e + 1) % count;
+    const row = skin[s]!;
+    const edgeT = new THREE.Vector3().subVectors(row[j]!, row[e]!);
+    const s0 = Math.max(0, s - 1);
+    const s1 = Math.min(rows - 1, s + 1);
+    const loftT = new THREE.Vector3().subVectors(
+      skin[s1]![vi]!,
+      skin[s0]![vi]!
+    );
+    const n = new THREE.Vector3().crossVectors(edgeT, loftT);
+    if (n.lengthSq() < 1e-16) {
+      // Degenerate loft step — fall back to section-plane outward.
+      n.crossVectors(edgeT, basis.normal);
+    }
     if (n.lengthSq() < 1e-16) n.set(1, 0, 0);
     else n.normalize();
-    edgeN.push(n);
-  }
-  const vertexSideNormal = (j: number, edge: number): THREE.Vector3 => {
-    const hard = edgeN[edge]!;
+    return n;
+  };
+
+  /**
+   * Profile-aware normal at vertex `j` for strip of edge `e`.
+   * Soft only inside the same curve run; seg corners stay hard.
+   * Along loft, `edgeNormalAt` already follows the morphing skin.
+   */
+  const stripVertexNormal = (
+    s: number,
+    j: number,
+    e: number
+  ): THREE.Vector3 => {
+    const hard = edgeNormalAt(s, e, j);
     const ePrev = (j - 1 + count) % count;
     const eNext = j % count;
-    if (!edgesShareSmoothGroup(groups, ePrev, eNext)) return hard.clone();
-    const n = edgeN[ePrev]!.clone().add(edgeN[eNext]!);
-    if (n.lengthSq() < 1e-16) return hard.clone();
+    if (!edgesShareSmoothGroup(groups, ePrev, eNext)) return hard;
+    const n = edgeNormalAt(s, ePrev, j).add(edgeNormalAt(s, eNext, j));
+    if (n.lengthSq() < 1e-16) return hard;
     return n.normalize();
   };
 
-  // Per profile-edge strips so hard joins can keep distinct normals.
+  // One strip per densified profile edge — hard joins keep distinct normals;
+  // soft joins get matching averaged normals. Rows share the loft morph.
   const positions: number[] = [];
   const normals: number[] = [];
   const indices: number[] = [];
   let base = 0;
-  for (let i = 0; i < count; i++) {
-    const j = (i + 1) % count;
-    const n0 = vertexSideNormal(i, i);
-    const n1 = vertexSideNormal(j, i);
+  for (let e = 0; e < count; e++) {
+    const j = (e + 1) % count;
     for (let s = 0; s < rows; s++) {
-      const p0 = skin[s]![i]!;
+      const p0 = skin[s]![e]!;
       const p1 = skin[s]![j]!;
+      const n0 = stripVertexNormal(s, e, e);
+      const n1 = stripVertexNormal(s, j, e);
       positions.push(p0.x, p0.y, p0.z, p1.x, p1.y, p1.z);
       normals.push(n0.x, n0.y, n0.z, n1.x, n1.y, n1.z);
     }
@@ -897,8 +1005,8 @@ export function buildLoftGeometry(
 
   // Caps from original (undensified) rings — flat, true polygon/circle silhouette.
   const caps = new FlatMeshBuilder();
-  const first = orientedPts[0]!;
-  const last = orientedPts[orientedPts.length - 1]!;
+  const first = oriented[0]!;
+  const last = oriented[oriented.length - 1]!;
   const c0 = ringCentroid(first);
   const cN = ringCentroid(last);
   for (let i = 0; i < first.length; i++) {
