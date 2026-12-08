@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-12-08
+
+Depends on `svg3dx-ffi-wasm@^0.2.7`.
+
+### Changed
+
+- Revolve profile normals: lift `(r,z)` plane normals into 3D with crease-aware vertex normals
+- Loft ring densify supports soft edges; ring rotation matching keeps corner alignment across sections
+
 ## [0.2.9] - 2026-12-07
 
 Depends on `svg3dx-ffi-wasm@^0.2.7`.
