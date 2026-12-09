@@ -520,13 +520,17 @@ function ensureCcw(
 }
 
 /**
- * Densify a ring by splitting every edge into `perEdge` equal segments.
+ * Densify a ring by splitting line edges into `perEdge` equal segments.
  * Original vertices (corners) are kept exactly — no polar chamfering.
  *
- * Edge groups: curve runs (`>0`) are preserved. With `softLineEdges`, each
- * original line edge (`0`) gets its own positive run id so densified samples
- * on one face shade smoothly (needed for rect→circle loft) while corners
- * between different segs stay hard.
+ * Curve runs (`edgeGroups > 0`) are **not** chord-subdivided: they are already
+ * sampled, and mid-chord points would get flat face normals (same edgeT on
+ * both sides), breaking smooth shading between arc samples. Line edges still
+ * densify so rect→circle morph panels shade smoothly.
+ *
+ * With `softLineEdges`, each original line edge (`0`) gets its own positive
+ * run id so densified samples on one face shade smoothly while corners between
+ * different segs stay hard.
  */
 function densifyRing(
   ring: THREE.Vector3[],
@@ -534,7 +538,7 @@ function densifyRing(
   edgeGroups?: number[],
   softLineEdges = false
 ): { points: THREE.Vector3[]; edgeGroups: number[] } {
-  const div = Math.max(1, perEdge);
+  const lineDiv = Math.max(1, perEdge);
   const out: THREE.Vector3[] = [];
   const groups: number[] = [];
   const n = ring.length;
@@ -552,6 +556,8 @@ function densifyRing(
       // Unique soft run per original line edge; keep shared curve-run ids.
       g = raw > 0 ? raw : ++nextLineRun;
     }
+    // Arc/circle/curve samples: keep one edge per sample (smooth vertex normals).
+    const div = raw > 0 ? 1 : lineDiv;
     for (let k = 0; k < div; k++) {
       out.push(new THREE.Vector3().lerpVectors(a, b, k / div));
       groups.push(g);
@@ -597,21 +603,25 @@ function bestRingRotation(
 /**
  * Same vertex count: densify `target` edge-by-edge in lockstep with `driver`
  * so corners map to corners (fixes twisted rect↔rect loft from polar matching).
+ * Subdivision per edge matches `densifyRing` (curve runs → 1, lines → `perEdge`).
  */
 function densifyRingMatchedToDriver(
   driver: THREE.Vector3[],
   target: THREE.Vector3[],
   perEdge: number,
   u: THREE.Vector3,
-  v: THREE.Vector3
+  v: THREE.Vector3,
+  driverEdgeGroups?: number[]
 ): THREE.Vector3[] {
   const n = driver.length;
   const rot = bestRingRotation(driver, target, u, v);
-  const div = Math.max(1, perEdge);
+  const lineDiv = Math.max(1, perEdge);
   const out: THREE.Vector3[] = [];
   for (let i = 0; i < n; i++) {
     const b0 = target[(i + rot) % n]!;
     const b1 = target[(i + rot + 1) % n]!;
+    const raw = driverEdgeGroups?.[i] ?? 0;
+    const div = raw > 0 ? 1 : lineDiv;
     for (let k = 0; k < div; k++) {
       out.push(new THREE.Vector3().lerpVectors(b0, b1, k / div));
     }
@@ -821,11 +831,11 @@ function applyLoftBlend(t: number, blend: string): number {
  * (e.g. rect↔circle): match by polar angle.
  *
  * Lighting: along the loft, normals follow the morphing skin (∂profile × ∂loft).
- * Around the profile: each original seg is one soft run after densify (so
- * rect→circle side panels shade smoothly); joins between segs / arc↔line stay
- * hard. Arc curve-runs remain soft across their samples. Caps stay flat.
+ * Around the profile: line segs densify as soft runs (rect→circle panels smooth);
+ * curve runs keep sample density so arc/circle vertex normals stay continuous.
+ * Joins between segs / arc↔line stay hard. Caps stay flat.
  * Intermediate sections densify along the loft so non-planar quads don't facet.
- * `blend` remaps the section-to-section parameter (趋近律).
+ * `blend` only remaps shape morph weight (趋近律) — it does not change normals.
  */
 export function buildLoftGeometry(
   sectionsVal: Value | undefined,
@@ -841,7 +851,8 @@ export function buildLoftGeometry(
   for (const p of sectionsVal) {
     // Draft 0.2 section pose is `s3dx:transform` only — same as extrude.
     const poly = sectionToPolyline3D(p as Value, undefined, {
-      circleSegs: 64,
+      // Match cone/cylinder specular quality for circle↔circle loft.
+      circleSegs: 96,
       forceClosed: true,
       identityFrame: true,
     });
@@ -863,16 +874,13 @@ export function buildLoftGeometry(
     if (oriented[i]!.length < oriented[driverIdx]!.length) driverIdx = i;
   }
   const driver = oriented[driverIdx]!;
+  const driverGroups = orientedGroups[driverIdx]!;
   const nEdges = driver.length;
   const perEdge = Math.max(16, Math.ceil(96 / Math.max(nEdges, 1)));
-  // softLineEdges: one smooth run per original seg so densified panels
+  // softLineEdges: one smooth run per original line seg so densified panels
   // (rect→circle morph) aren't faceted; corners between segs stay hard.
-  const dense = densifyRing(
-    driver,
-    perEdge,
-    orientedGroups[driverIdx],
-    true
-  );
+  // Curve runs stay at sample density (no chord densify → no flat mid normals).
+  const dense = densifyRing(driver, perEdge, driverGroups, true);
   const driverDense = dense.points;
   const groups = dense.edgeGroups;
   const count = driverDense.length;
@@ -890,7 +898,14 @@ export function buildLoftGeometry(
     if (idx === driverIdx) return driverDense;
     // Same topology: edge-param match (corner→corner). Else polar (天圆地方).
     if (r.length === driver.length) {
-      return densifyRingMatchedToDriver(driver, r, perEdge, basis.u, basis.v);
+      return densifyRingMatchedToDriver(
+        driver,
+        r,
+        perEdge,
+        basis.u,
+        basis.v,
+        driverGroups
+      );
     }
     const c = ringCentroid(r);
     return angles.map((theta) => hitRingAtAngle(r, c, basis.u, basis.v, theta));

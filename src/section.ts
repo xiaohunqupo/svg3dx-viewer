@@ -265,9 +265,11 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
   let lastCy = 0;
   let lastWasCubic = false;
   let lastWasQuad = false;
+  let lastWasArc = false;
   let curveRun = 0;
   let cubicRun = 0;
   let quadRun = 0;
+  let arcRun = 0;
 
   const tokens =
     d.match(
@@ -320,6 +322,7 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
         startY = ny;
         lastWasCubic = false;
         lastWasQuad = false;
+        lastWasArc = false;
         cmd = rel ? "l" : "L";
         break;
       }
@@ -331,6 +334,7 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
         push(rel ? cx + x : x, rel ? cy + y : y, 0);
         lastWasCubic = false;
         lastWasQuad = false;
+        lastWasArc = false;
         break;
       }
       case "H":
@@ -340,6 +344,7 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
         push(rel ? cx + x : x, cy, 0);
         lastWasCubic = false;
         lastWasQuad = false;
+        lastWasArc = false;
         break;
       }
       case "V":
@@ -349,6 +354,7 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
         push(cx, rel ? cy + y : y, 0);
         lastWasCubic = false;
         lastWasQuad = false;
+        lastWasArc = false;
         break;
       }
       case "C":
@@ -374,6 +380,7 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
         lastCy = ay2;
         lastWasCubic = true;
         lastWasQuad = false;
+        lastWasArc = false;
         break;
       }
       case "S":
@@ -398,6 +405,7 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
         lastCy = ay2;
         lastWasCubic = true;
         lastWasQuad = false;
+        lastWasArc = false;
         break;
       }
       case "Q":
@@ -419,6 +427,7 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
         lastCy = ay1;
         lastWasCubic = false;
         lastWasQuad = true;
+        lastWasArc = false;
         break;
       }
       case "T":
@@ -438,6 +447,7 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
         lastCy = ay1;
         lastWasCubic = false;
         lastWasQuad = true;
+        lastWasArc = false;
         break;
       }
       case "A":
@@ -452,12 +462,14 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
         const y = readNum();
         const ax = rel ? cx + x : x;
         const ay = rel ? cy + y : y;
-        const arcRun = ++curveRun;
+        // Consecutive arcs share one soft run (圆弧之间平滑); arc↔line stays hard.
+        if (!lastWasArc) arcRun = ++curveRun;
         sampleArc(cx, cy, rx, ry, rot, large, sweep, ax, ay, CURVE_SEGS, (px, py) =>
           push(px, py, arcRun)
         );
         lastWasCubic = false;
         lastWasQuad = false;
+        lastWasArc = true;
         break;
       }
       case "Z":
@@ -467,6 +479,7 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
         cy = startY;
         lastWasCubic = false;
         lastWasQuad = false;
+        lastWasArc = false;
         break;
       }
       default:
