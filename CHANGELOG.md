@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.11] - 2026-12-10
+
+Depends on `svg3dx-ffi-wasm@^0.2.8`.
+
+### Added
+
+- First-person walk browse mode with on-screen control hints (`WalkHintsOverlay`)
+- Cone primitive geometry (`buildZAxisConeGeometry`) and crease-edge helpers (`creaseEdgesGeometry`, `applyModelDisplayMode`)
+- Public exports: `pathToPoints`, `browseFitClipPlanes`, crease-edge APIs
+- `leftChrome` top offset via CSS variable for host layout
+
+### Changed
+
+- Require `svg3dx-ffi-wasm@^0.2.8` (core 0.2.8: stable sibling `loop-*` node ids)
+- Settings menu moves to the top-right
+- Boolean CSG stamps result/operands and keeps operands for Studio drill-down
+- Display-mode / material path uses `applyModelDisplayMode`; densify / arc sampling continuity tweaks
+- Finite-value guards in viewer/scene/section/solids to avoid NaN camera and geometry paths
+
 ## [0.2.10] - 2026-12-08
 
 Depends on `svg3dx-ffi-wasm@^0.2.7`.
@@ -139,6 +158,8 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.11]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.10...v0.2.11
+[0.2.10]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.9...v0.2.10
 [0.2.9]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.6...v0.2.7
