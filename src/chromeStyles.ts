@@ -151,6 +151,131 @@ const CSS = `
   0% { transform: translateX(-120%); }
   100% { transform: translateX(320%); }
 }
+
+/* First-person walk control legend (bottom center). */
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints {
+  position: absolute;
+  left: 50%;
+  /* Match viewport chrome inset (left/right bars use 10px). */
+  bottom: 10px;
+  transform: translateX(-50%) translateY(8px);
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  z-index: 40;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 120ms ease, transform 120ms ease, visibility 120ms;
+  font: 11px/1.2 system-ui, "Segoe UI", sans-serif;
+  color: var(--svg3dx-chrome-fg, #1f2937);
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints--visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__cluster,
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__wasd,
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__speed-jump {
+  display: grid;
+  gap: 4px;
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__wasd {
+  grid-template-columns: repeat(3, 36px);
+  grid-template-rows: 36px 36px;
+  grid-template-areas:
+    "q w ."
+    "a s d";
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__key--q { grid-area: q; }
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__key--w { grid-area: w; }
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__key--a { grid-area: a; }
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__key--s { grid-area: s; }
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__key--d { grid-area: d; }
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__cluster {
+  grid-template-columns: 36px;
+  grid-template-rows: 36px 36px;
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__speed-jump {
+  grid-template-columns: 64px;
+  grid-template-rows: 36px 36px;
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__key {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 36px;
+  min-height: 36px;
+  width: 36px;
+  height: 36px;
+  padding: 2px 3px;
+  border: 1px solid var(--svg3dx-chrome-border, #c5ced8);
+  border-radius: 6px;
+  background: var(--svg3dx-chrome-bg, rgba(255, 255, 255, 0.92));
+  box-shadow: 0 1px 2px var(--svg3dx-chrome-shadow, rgba(15, 23, 42, 0.06));
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__key--wide {
+  width: 64px;
+  min-width: 64px;
+  height: 36px;
+  min-height: 36px;
+  padding-left: 6px;
+  padding-right: 6px;
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__speeds {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  align-self: stretch;
+  width: 100%;
+  gap: 0.2em;
+  letter-spacing: 0;
+  box-sizing: border-box;
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__digit {
+  font-weight: 700;
+  opacity: 0.55;
+  transition: opacity 100ms ease, color 100ms ease;
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__digit--active {
+  opacity: 1;
+  color: var(--svg3dx-chrome-accent-fg, #1d4ed8);
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__digit-gap {
+  display: none;
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__key--mouse {
+  width: 56px;
+  min-width: 56px;
+  min-height: 76px;
+  height: 76px;
+  gap: 4px;
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__code {
+  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+  line-height: 0;
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__icon svg {
+  display: block;
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-walk-hints__label {
+  font-size: 9px;
+  opacity: 0.78;
+  white-space: nowrap;
+}
 `;
 
 /** Inject / refresh chrome CSS; safe to call from multiple widgets. */

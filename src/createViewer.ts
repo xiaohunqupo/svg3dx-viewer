@@ -1,6 +1,19 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import {
+  BrowseWheelDolly,
+  browseWheelStepDistance,
+  browseWheelUnits,
+  configureBrowseOrbitControls,
+  onBrowseOrbitStart,
+  type BrowseOrbitControls,
+} from "./browseOrbit.js";
+import {
+  createBrowseFirstPerson,
+  type BrowseFirstPerson,
+} from "./browseFirstPerson.js";
+import { WalkHintsOverlay } from "./WalkHintsOverlay.js";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { OutlinePass } from "three/addons/postprocessing/OutlinePass.js";
@@ -174,6 +187,21 @@ export interface CreateViewerOptions {
   /** @deprecated Use `planeHelper`. */
   gridHelper?: boolean;
   /**
+   * Hold-RMB WASD first-person walk (default true).
+   * Set false only when the host must fully own RMB (rare).
+   */
+  firstPersonWalk?: boolean;
+  /**
+   * Delay before RMB enters walk (ms). Default 0 (immediate, Z_DBWeb-style).
+   * Studio Interact uses a short hold so RMB click / double-click drill-up still work.
+   */
+  firstPersonWalkHoldMs?: number;
+  /**
+   * Show first-person control key legend while holding RMB (default true).
+   * Also available in the settings menu as「操作提示」. Ignored when walk is off.
+   */
+  operationHints?: boolean;
+  /**
    * Quality preset that picks MSAA + anisotropy from GPU tier.
    * Default `auto`. Explicit `antialias` / `anisotropy` override the resolved values.
    */
@@ -239,6 +267,12 @@ export class EmbedViewer {
   axesHelperVisible: boolean;
   /** Whether the world XY PlaneHelper is shown. */
   planeHelperVisible: boolean;
+  /** Whether first-person / control key legends are shown when walking. */
+  operationHintsVisible: boolean;
+  /** True while hold-RMB first-person walk is active. */
+  get firstPersonActive(): boolean {
+    return !!this.firstPerson?.active;
+  }
 
   /**
    * Place axes + plane on `source`'s world origin and orientation.
@@ -342,7 +376,28 @@ export class EmbedViewer {
   private session: DocumentEvalSession | null = null;
   private onPointerDown: ((event: PointerEvent) => void) | null = null;
   private onPointerUp: ((event: PointerEvent) => void) | null = null;
+  private onWalkPointerDown: ((event: PointerEvent) => void) | null = null;
+  private onWalkPointerUp: ((event: PointerEvent) => void) | null = null;
+  private onWalkPointerMove: ((event: PointerEvent) => void) | null = null;
+  private onPointerLockChange: (() => void) | null = null;
+  private onWalkKeyDown: ((event: KeyboardEvent) => void) | null = null;
+  private onWalkKeyUp: ((event: KeyboardEvent) => void) | null = null;
+  private onWheel: ((event: WheelEvent) => void) | null = null;
+  private onContextMenu: ((event: Event) => void) | null = null;
   private pointerDown: { x: number; y: number; button: number } | null = null;
+  /** Z_DBWeb-style inertial view-axis dolly (OrbitControls zoom is off). */
+  private readonly wheelDolly = new BrowseWheelDolly();
+  /** Hold-RMB WASD walk (Z_DBWeb first-person). */
+  private firstPerson: BrowseFirstPerson | null = null;
+  private walkHints: WalkHintsOverlay | null = null;
+  private orbitTargetBeforeWalk: THREE.Vector3 | null = null;
+  /** Walk unit speed locked on enter so 1–4 stay consistent during a stroll. */
+  private walkMoveScale = 12;
+  private pointerLockHeld = false;
+  private readonly walkViewDir = new THREE.Vector3();
+  /** RMB must be held this long before walk starts (0 = immediate). */
+  private walkHoldMs = 0;
+  private walkHoldTimer: ReturnType<typeof setTimeout> | null = null;
   /** Official outline postprocessing (webgl_postprocessing_outline). */
   private composer: EffectComposer;
   private outlinePass: OutlinePass;
@@ -433,7 +488,9 @@ export class EmbedViewer {
     this.canvasWrap.appendChild(this.renderer.domElement);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.enableDamping = true;
+    configureBrowseOrbitControls(
+      this.controls as unknown as BrowseOrbitControls
+    );
     // OrbitControls event map is `never` under some @types/three versions.
     const controlsEvents = this.controls as unknown as {
       addEventListener: (type: string, listener: () => void) => void;
@@ -443,12 +500,49 @@ export class EmbedViewer {
       this.pendingFit = false;
       this.progressiveCamTrack = false;
       this.camTween = null;
+      this.wheelDolly.reset();
+      onBrowseOrbitStart(this.camera, this.controls, {
+        skip: this.viewHelperVisible && this.viewHelper?.animating,
+      });
       // Damping applies inside update(); kick the on-demand loop.
       this.invalidate();
     });
     controlsEvents.addEventListener("change", () => {
       this.invalidate();
     });
+    this.onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      if (this.camTween || (this.viewHelperVisible && this.viewHelper.animating)) {
+        return;
+      }
+      if (this.firstPerson?.active) {
+        const units = browseWheelUnits(event);
+        if (!units) return;
+        const reach = this.camera.position.distanceTo(this.controls.target);
+        this.firstPerson.nudge(browseWheelStepDistance(reach, units));
+        this.invalidate();
+        return;
+      }
+      if (!this.wheelDolly.addWheel(event, this.camera, this.controls)) return;
+      this.autoFit = false;
+      this.pendingFit = false;
+      this.progressiveCamTrack = false;
+      this.invalidate();
+    };
+    this.onContextMenu = (event: Event) => {
+      event.preventDefault();
+    };
+    this.renderer.domElement.addEventListener("wheel", this.onWheel, {
+      passive: false,
+    });
+    this.renderer.domElement.addEventListener(
+      "contextmenu",
+      this.onContextMenu
+    );
+    this.walkHoldMs = Math.max(0, options.firstPersonWalkHoldMs ?? 0);
+    if (options.firstPersonWalk !== false) {
+      this.bindFirstPersonWalk();
+    }
 
     // Official three.js editor-style XYZ orientation gizmo (top-right).
     this.viewHelperVisible = options.viewHelper !== false;
@@ -597,6 +691,8 @@ export class EmbedViewer {
       (options.planeHelper ?? options.gridHelper) !== false;
     this.planeHelperVisible = wantPlane;
     this.axesHelperVisible = options.axesHelper !== false;
+    this.operationHintsVisible =
+      options.firstPersonWalk !== false && options.operationHints !== false;
 
     // Drop HMR leftovers (old grid / plane / axes names).
     for (const child of [...this.scene.children]) {
@@ -739,6 +835,7 @@ export class EmbedViewer {
       ? new SettingsBar(this.rightChrome!, {
           locale: this.locale,
           maxAnisotropy: this.maxAnisotropy,
+          showOperationHints: options.firstPersonWalk !== false,
           initial: {
             settingsButton: true,
             modelBar: showModelBar,
@@ -746,6 +843,7 @@ export class EmbedViewer {
             viewHelper: this.viewHelperVisible,
             axesHelper: this.axesHelperVisible,
             planeHelper: this.planeHelperVisible,
+            operationHints: this.operationHintsVisible,
             quality: this.quality,
             antialias: this.antialias,
             anisotropy: this.anisotropy,
@@ -899,13 +997,20 @@ export class EmbedViewer {
     // fights the axis-home animation every frame.
     let keepGoing = this.continuousRender;
     if (this.camTween) keepGoing = true;
+    const walking = !!this.firstPerson?.update(delta);
+    if (walking) keepGoing = true;
     if (this.viewHelperVisible && this.viewHelper.animating) {
       this.viewHelper.update(delta);
       keepGoing = true;
     }
-    if (!(this.viewHelperVisible && this.viewHelper.animating) && !this.camTween) {
+    if (
+      !walking &&
+      !(this.viewHelperVisible && this.viewHelper.animating) &&
+      !this.camTween
+    ) {
       // update() returns true while damping / user motion still changes the camera.
       if (this.controls.update()) keepGoing = true;
+      if (this.wheelDolly.step(this.camera, this.controls)) keepGoing = true;
     }
     if (this.camTween) this.stepCamTween();
     this.applyAnimationFrame(delta);
@@ -924,6 +1029,7 @@ export class EmbedViewer {
     const toPos = pose.center
       .clone()
       .addScaledVector(pose.eye, pose.dist);
+    this.wheelDolly.reset();
     this.camTween = {
       t0: performance.now(),
       duration: Math.max(1, durationMs),
@@ -1378,6 +1484,7 @@ export class EmbedViewer {
       viewHelper: this.viewHelperVisible,
       axesHelper: this.axesHelperVisible,
       planeHelper: this.planeHelperVisible,
+      operationHints: this.operationHintsVisible,
       quality: this.quality,
       antialias: this.antialias,
       anisotropy: this.anisotropy,
@@ -1433,6 +1540,7 @@ export class EmbedViewer {
     this.modelBar?.setLocale(locale);
     this.paramsBar?.setLocale(locale);
     this.settingsBar?.setLocale(locale);
+    this.walkHints?.setLocale(locale);
   }
 
   private applyUiState(state: ViewerUiState): void {
@@ -1443,8 +1551,12 @@ export class EmbedViewer {
     this.viewHelperVisible = state.viewHelper;
     this.axesHelperVisible = state.axesHelper;
     this.planeHelperVisible = state.planeHelper;
+    this.operationHintsVisible = state.operationHints !== false;
     if (this.axesHelper) this.axesHelper.visible = state.axesHelper;
     if (this.planeHelper) this.planeHelper.visible = state.planeHelper;
+    // Hide walk legend immediately if the user turns hints off mid-walk.
+    if (!this.operationHintsVisible) this.walkHints?.setVisible(false);
+    else if (this.firstPerson?.active) this.walkHints?.setVisible(true);
 
     this.modelBar?.setVisible(state.modelBar);
     this.paramsBar?.setVisible(state.paramsBar);
@@ -2247,7 +2359,155 @@ export class EmbedViewer {
     return Number.isFinite(size) ? size : PLANE_UNIT;
   }
 
+  private clearWalkHoldTimer(): void {
+    if (this.walkHoldTimer == null) return;
+    clearTimeout(this.walkHoldTimer);
+    this.walkHoldTimer = null;
+  }
+
+  /**
+   * Hold RMB → WASD first-person walk (Z_DBWeb model browser).
+   * With `firstPersonWalkHoldMs`, short RMB click / double-click never enter walk.
+   */
+  private bindFirstPersonWalk(): void {
+    this.walkHints = new WalkHintsOverlay(this.canvasWrap, this.locale);
+    this.firstPerson = createBrowseFirstPerson({
+      getCamera: () => this.camera,
+      getEyeFloorZ: () => this.helperAnchor.z + 1.7,
+      // Locked in enterFirstPerson from orbit/content size (not live reach).
+      getMoveScale: () => this.walkMoveScale,
+      onInvalidate: () => this.invalidate(),
+      onStateChange: (state) => this.walkHints?.setWalkState(state),
+    });
+    this.walkHints.setWalkState(this.firstPerson.state);
+
+    this.onWalkPointerDown = (event: PointerEvent) => {
+      if (event.button !== 2) return;
+      event.preventDefault();
+      this.clearWalkHoldTimer();
+      if (this.walkHoldMs <= 0) {
+        this.enterFirstPerson();
+        return;
+      }
+      this.walkHoldTimer = setTimeout(() => {
+        this.walkHoldTimer = null;
+        this.enterFirstPerson();
+      }, this.walkHoldMs);
+    };
+    this.onWalkPointerUp = (event: PointerEvent) => {
+      if (event.button !== 2) return;
+      // Released before hold elapsed → never entered walk (host keeps click/dblclick).
+      if (this.walkHoldTimer != null) {
+        this.clearWalkHoldTimer();
+        return;
+      }
+      this.exitFirstPerson();
+    };
+    this.onWalkPointerMove = (event: PointerEvent) => {
+      if (!this.firstPerson?.active) return;
+      this.firstPerson.look(event.movementX || 0, event.movementY || 0);
+    };
+    this.onPointerLockChange = () => {
+      const canvas = this.renderer.domElement;
+      const locked = document.pointerLockElement === canvas;
+      if (locked) {
+        this.pointerLockHeld = true;
+        return;
+      }
+      if (this.pointerLockHeld && this.firstPerson?.active) {
+        this.pointerLockHeld = false;
+        this.exitFirstPerson();
+        return;
+      }
+      this.pointerLockHeld = false;
+    };
+    this.onWalkKeyDown = (event: KeyboardEvent) => {
+      this.firstPerson?.onKeyDown(event);
+    };
+    this.onWalkKeyUp = (event: KeyboardEvent) => {
+      this.firstPerson?.onKeyUp(event);
+    };
+
+    const canvas = this.renderer.domElement;
+    canvas.addEventListener("pointerdown", this.onWalkPointerDown);
+    window.addEventListener("pointerup", this.onWalkPointerUp);
+    document.addEventListener("pointermove", this.onWalkPointerMove);
+    document.addEventListener("pointerlockchange", this.onPointerLockChange);
+    window.addEventListener("keydown", this.onWalkKeyDown);
+    window.addEventListener("keyup", this.onWalkKeyUp);
+  }
+
+  private lockFirstPersonPointer(): void {
+    const canvas = this.renderer.domElement;
+    if (!canvas.requestPointerLock) return;
+    const req = (
+      canvas as HTMLElement & {
+        requestPointerLock: (opts?: { unadjustedMovement?: boolean }) =>
+          | Promise<void>
+          | void;
+      }
+    ).requestPointerLock({ unadjustedMovement: true });
+    if (req && typeof (req as Promise<void>).catch === "function") {
+      (req as Promise<void>).catch(() => {
+        canvas.requestPointerLock();
+      });
+    }
+  }
+
+  private unlockFirstPersonPointer(): void {
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  private enterFirstPerson(): void {
+    if (!this.firstPerson || this.firstPerson.active) return;
+    if (this.camTween || (this.viewHelperVisible && this.viewHelper.animating)) {
+      return;
+    }
+    this.orbitTargetBeforeWalk = this.controls.target.clone();
+    const reach = this.camera.position.distanceTo(this.controls.target);
+    this.walkMoveScale = Math.max(
+      reach * 0.55,
+      this.progressiveCamRadius * 0.65,
+      12
+    );
+    (this.controls as unknown as { enabled: boolean }).enabled = false;
+    this.wheelDolly.reset();
+    this.camTween = null;
+    this.autoFit = false;
+    this.pendingFit = false;
+    this.progressiveCamTrack = false;
+    this.firstPerson.enter();
+    this.walkHints?.setVisible(this.operationHintsVisible);
+    this.lockFirstPersonPointer();
+    this.invalidate();
+  }
+
+  private exitFirstPerson(): void {
+    if (!this.firstPerson?.active) return;
+    this.firstPerson.exit();
+    this.walkHints?.setVisible(false);
+    this.unlockFirstPersonPointer();
+    if (this.orbitTargetBeforeWalk) {
+      this.controls.target.copy(this.orbitTargetBeforeWalk);
+      this.orbitTargetBeforeWalk = null;
+    } else {
+      this.camera.getWorldDirection(this.walkViewDir);
+      this.controls.target
+        .copy(this.camera.position)
+        .addScaledVector(this.walkViewDir, 8);
+    }
+    (this.controls as unknown as { enabled: boolean }).enabled = true;
+    this.controls.update();
+    this.invalidate();
+  }
+
   dispose(): void {
+    this.clearWalkHoldTimer();
+    this.exitFirstPerson();
+    this.firstPerson?.dispose();
+    this.firstPerson = null;
+    this.walkHints?.dispose();
+    this.walkHints = null;
     this.animation.clear();
     this.animParamOverrides = {};
     this.setContinuousRender(false);
@@ -2268,6 +2528,48 @@ export class EmbedViewer {
         this.onPointerUp
       );
     }
+    if (this.onWalkPointerDown) {
+      this.renderer.domElement.removeEventListener(
+        "pointerdown",
+        this.onWalkPointerDown
+      );
+      this.onWalkPointerDown = null;
+    }
+    if (this.onWalkPointerUp) {
+      window.removeEventListener("pointerup", this.onWalkPointerUp);
+      this.onWalkPointerUp = null;
+    }
+    if (this.onWalkPointerMove) {
+      document.removeEventListener("pointermove", this.onWalkPointerMove);
+      this.onWalkPointerMove = null;
+    }
+    if (this.onPointerLockChange) {
+      document.removeEventListener(
+        "pointerlockchange",
+        this.onPointerLockChange
+      );
+      this.onPointerLockChange = null;
+    }
+    if (this.onWalkKeyDown) {
+      window.removeEventListener("keydown", this.onWalkKeyDown);
+      this.onWalkKeyDown = null;
+    }
+    if (this.onWalkKeyUp) {
+      window.removeEventListener("keyup", this.onWalkKeyUp);
+      this.onWalkKeyUp = null;
+    }
+    if (this.onWheel) {
+      this.renderer.domElement.removeEventListener("wheel", this.onWheel);
+      this.onWheel = null;
+    }
+    if (this.onContextMenu) {
+      this.renderer.domElement.removeEventListener(
+        "contextmenu",
+        this.onContextMenu
+      );
+      this.onContextMenu = null;
+    }
+    this.wheelDolly.reset();
     this.outlinePass.selectedObjects = [];
     this.viewHelper.dispose();
     if (this.axesHelper) {

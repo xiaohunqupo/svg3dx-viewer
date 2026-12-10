@@ -93,6 +93,7 @@ export {
 export type { GltfAssetUrlMap, GltfHydrateHooks } from "./gltf.js";
 export { resolveActiveModel } from "./model.js";
 export { createViewer, EmbedViewer } from "./createViewer.js";
+export { browseFitClipPlanes } from "./browseOrbit.js";
 export type {
   AnimationDesc,
   AnimationTiming,

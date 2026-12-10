@@ -23,6 +23,7 @@ export interface ChromeStrings {
   viewHelper: string;
   axesHelper: string;
   planeHelper: string;
+  operationHints: string;
   quality: string;
   qualityAuto: string;
   qualityLow: string;
@@ -35,6 +36,20 @@ export interface ChromeStrings {
   anisotropy: string;
   anisotropyOff: string;
   anisotropyNx: (n: number) => string;
+  /** First-person walk hint strip (hold RMB). */
+  walkGravity: string;
+  walkFly: string;
+  walkForward: string;
+  walkLeft: string;
+  walkBack: string;
+  walkRight: string;
+  walkDown: string;
+  walkUp: string;
+  walkSpeed: string;
+  walkJump: string;
+  walkLook: string;
+  walkSpaceKey: string;
+  walkMouseKey: string;
 }
 
 const ZH: ChromeStrings = {
@@ -55,6 +70,7 @@ const ZH: ChromeStrings = {
   viewHelper: "显示 ViewHelper",
   axesHelper: "显示坐标轴",
   planeHelper: "显示网格",
+  operationHints: "操作提示",
   quality: "画质",
   qualityAuto: "自动",
   qualityLow: "低",
@@ -67,6 +83,19 @@ const ZH: ChromeStrings = {
   anisotropy: "各向异性",
   anisotropyOff: "关",
   anisotropyNx: (n) => `${n}x`,
+  walkGravity: "重力",
+  walkFly: "飞行",
+  walkForward: "前进",
+  walkLeft: "左移",
+  walkBack: "后退",
+  walkRight: "右移",
+  walkDown: "下降",
+  walkUp: "上升",
+  walkSpeed: "速度",
+  walkJump: "跳跃",
+  walkLook: "调整方向",
+  walkSpaceKey: "空格",
+  walkMouseKey: "鼠标",
 };
 
 const EN: ChromeStrings = {
@@ -87,6 +116,7 @@ const EN: ChromeStrings = {
   viewHelper: "Show ViewHelper",
   axesHelper: "Show Axis",
   planeHelper: "Show grid",
+  operationHints: "Control hints",
   quality: "Quality",
   qualityAuto: "Auto",
   qualityLow: "Low",
@@ -99,6 +129,19 @@ const EN: ChromeStrings = {
   anisotropy: "Anisotropy",
   anisotropyOff: "Off",
   anisotropyNx: (n) => `${n}x`,
+  walkGravity: "Gravity",
+  walkFly: "Fly",
+  walkForward: "Forward",
+  walkLeft: "Left",
+  walkBack: "Back",
+  walkRight: "Right",
+  walkDown: "Down",
+  walkUp: "Up",
+  walkSpeed: "Speed",
+  walkJump: "Jump",
+  walkLook: "Look",
+  walkSpaceKey: "Space",
+  walkMouseKey: "Mouse",
 };
 
 export function chromeStrings(locale: ViewerLocale): ChromeStrings {

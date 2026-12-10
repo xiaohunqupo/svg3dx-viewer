@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { DEFAULT_EYE_OFFSET, WORLD_UP } from "./coords.js";
+import { browseFitClipPlanes } from "./browseOrbit.js";
 import { buildThreeObject } from "./primitive.js";
 import { resolveActiveModel } from "./model.js";
 import { mat4x3ToMatrix4 } from "./transform.js";
@@ -418,13 +419,14 @@ export class Svg3dxViewer {
     expandVisibleBounds(box, target);
     const eye = (options.eyeOffset ?? DEFAULT_EYE_OFFSET).clone().normalize();
     if (box.isEmpty()) {
+      const clip = browseFitClipPlanes(10);
       return {
         center: new THREE.Vector3(0, 0, 0),
         eye,
         dist: 10,
         radius: 0,
-        near: 0.1,
-        far: 10000,
+        near: clip.near,
+        far: clip.far,
         empty: true,
       };
     }
@@ -434,13 +436,14 @@ export class Svg3dxViewer {
     if (
       ![center.x, center.y, center.z, size.x, size.y, size.z].every(Number.isFinite)
     ) {
+      const clip = browseFitClipPlanes(10);
       return {
         center: new THREE.Vector3(0, 0, 0),
         eye,
         dist: 10,
         radius: 0,
-        near: 0.1,
-        far: 10000,
+        near: clip.near,
+        far: clip.far,
         empty: true,
       };
     }
@@ -450,13 +453,14 @@ export class Svg3dxViewer {
     const fitH = radius / Math.tan(fov / 2);
     const fitW = radius / (Math.tan(fov / 2) * aspect);
     const dist = Math.max(fitH, fitW) * 1.35;
+    const clip = browseFitClipPlanes(dist);
     return {
       center,
       eye,
       dist,
       radius,
-      near: Math.max(0.1, dist / 100),
-      far: dist * 100,
+      near: clip.near,
+      far: clip.far,
       empty: false,
     };
   }

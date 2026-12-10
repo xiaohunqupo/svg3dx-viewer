@@ -21,6 +21,8 @@ export interface ViewerUiState {
   viewHelper: boolean;
   axesHelper: boolean;
   planeHelper: boolean;
+  /** Show first-person control key legend while walking (default on). */
+  operationHints: boolean;
   /**
    * GPU quality preset. `auto` / low / medium / high set AA+AF together;
    * editing AA or AF switches this to `custom`.
@@ -40,6 +42,8 @@ export interface SettingsBarOptions {
   locale?: ViewerLocale;
   /** Show Kernel / svg3dx rows (plain SVG documents). */
   showDisplayModes?: boolean;
+  /** Show「操作提示」row (first-person walk hosts only; default true). */
+  showOperationHints?: boolean;
   /** GPU max anisotropy; options above this are omitted. */
   maxAnisotropy?: number;
   onChange?: (state: ViewerUiState) => void;
@@ -66,6 +70,7 @@ export class SettingsBar {
   private locale: ViewerLocale;
   private state: ViewerUiState;
   private showDisplayModes: boolean;
+  private showOperationHints: boolean;
   private maxAnisotropy: number;
   private afLevels: AnisotropyLevel[];
   private onChange?: (state: ViewerUiState) => void;
@@ -79,6 +84,7 @@ export class SettingsBar {
     this.state = { ...options.initial };
     this.locale = options.locale ?? detectViewerLocale();
     this.showDisplayModes = options.showDisplayModes === true;
+    this.showOperationHints = options.showOperationHints !== false;
     this.maxAnisotropy = Math.max(1, Math.floor(options.maxAnisotropy ?? 16));
     this.afLevels = AF_LEVELS.filter((n) => n === 1 || n <= this.maxAnisotropy);
     this.onChange = options.onChange;
@@ -155,6 +161,9 @@ export class SettingsBar {
     this.appendToggle("viewHelper", "viewHelper");
     this.appendToggle("axesHelper", "axesHelper");
     this.appendToggle("planeHelper", "planeHelper");
+    if (this.showOperationHints) {
+      this.appendToggle("operationHints", "operationHints");
+    }
     this.appendSeparator();
     this.appendQuality();
     this.appendAntialias();
@@ -254,6 +263,9 @@ export class SettingsBar {
     this.labelFor("viewHelper").textContent = s.viewHelper;
     this.labelFor("axesHelper").textContent = s.axesHelper;
     this.labelFor("planeHelper").textContent = s.planeHelper;
+    if (this.showOperationHints) {
+      this.labelFor("operationHints").textContent = s.operationHints;
+    }
     this.labelFor("kernel").textContent = s.kernel;
     this.labelFor("svg3dx").textContent = s.svg3dx;
     const qLabel = this.panel.querySelector(
