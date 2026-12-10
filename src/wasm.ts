@@ -280,17 +280,24 @@ export class DocumentEvalSession {
     raw: string
   ): { ok: true; value: unknown } | { ok: false; warning: string } | null {
     if (typeof this.inner.resolveAttr !== "function") return null;
-    const rawResult = reviveMaps(this.inner.resolveAttr(raw));
-    if (!rawResult || typeof rawResult !== "object") return null;
-    const o = rawResult as Record<string, unknown>;
-    if (o.ok === true) return { ok: true, value: o.value };
-    if (o.ok === false) {
+    try {
+      const rawResult = reviveMaps(this.inner.resolveAttr(raw));
+      if (!rawResult || typeof rawResult !== "object") return null;
+      const o = rawResult as Record<string, unknown>;
+      if (o.ok === true) return { ok: true, value: o.value };
+      if (o.ok === false) {
+        return {
+          ok: false,
+          warning: typeof o.warning === "string" ? o.warning : "resolve failed",
+        };
+      }
+      return null;
+    } catch (e) {
       return {
         ok: false,
-        warning: typeof o.warning === "string" ? o.warning : "resolve failed",
+        warning: e instanceof Error ? e.message : "resolveAttr threw",
       };
     }
-    return null;
   }
 
   dispose(): void {
