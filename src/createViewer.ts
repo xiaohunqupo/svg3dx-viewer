@@ -141,7 +141,7 @@ export interface CreateViewerOptions {
    */
   displayModeBar?: boolean;
   /**
-   * Show top-left settings gear menu (default true).
+   * Show top-right settings gear menu (default true).
    * The menu can also hide this button itself; restore via `setUiState`.
    */
   settingsBar?: boolean;
@@ -254,6 +254,7 @@ export class EmbedViewer {
   private canvasWrap: HTMLElement;
   private kernelHost: HTMLElement;
   private leftChrome: HTMLElement | null = null;
+  private rightChrome: HTMLElement | null = null;
   private svgText = "";
   /** Document base URL for resolving relative `s3dx:gltf` / asset hrefs. */
   private documentBaseUrl?: string;
@@ -695,7 +696,7 @@ export class EmbedViewer {
       modelBar: showModelBar,
       paramsBar: showParamsBar,
     };
-    if (wantSettingsBar || buildModelBar || buildParamsBar || wantDisplayModeBar) {
+    if (buildModelBar || buildParamsBar || wantDisplayModeBar) {
       this.leftChrome = document.createElement("div");
       this.leftChrome.className = "svg3dx-left-chrome";
       this.leftChrome.style.cssText = [
@@ -714,9 +715,27 @@ export class EmbedViewer {
       container.appendChild(this.leftChrome);
     }
 
-    // Settings first (top-left), then model / params / display mode below.
+    // Settings sit top-right (ViewHelper stays underneath; overlap is fine).
+    if (wantSettingsBar) {
+      this.rightChrome = document.createElement("div");
+      this.rightChrome.className = "svg3dx-right-chrome";
+      this.rightChrome.style.cssText = [
+        "position:absolute",
+        "top:10px",
+        "right:10px",
+        "z-index:2",
+        "display:flex",
+        "flex-direction:column",
+        "align-items:flex-end",
+        "gap:6px",
+        "max-width:min(16rem, calc(100% - 20px))",
+        "pointer-events:none",
+      ].join(";");
+      container.appendChild(this.rightChrome);
+    }
+
     this.settingsBar = wantSettingsBar
-      ? new SettingsBar(this.leftChrome!, {
+      ? new SettingsBar(this.rightChrome!, {
           locale: this.locale,
           maxAnisotropy: this.maxAnisotropy,
           initial: {
@@ -2270,6 +2289,7 @@ export class EmbedViewer {
     this.paramsBar?.dispose();
     this.modelBar?.dispose();
     this.leftChrome?.remove();
+    this.rightChrome?.remove();
     this.paramPanel?.dispose();
     this.scene.environment?.dispose();
     this.scene.environment = null;

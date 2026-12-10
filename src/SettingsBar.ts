@@ -56,7 +56,7 @@ const QUALITY_PRESETS: QualityPreset[] = [
 ];
 
 /**
- * Top-left gear menu for overlay / helper / antialias visibility.
+ * Top-right gear menu for overlay / helper / antialias visibility.
  * The settings-button toggle can hide this control itself.
  */
 export class SettingsBar {
@@ -89,8 +89,8 @@ export class SettingsBar {
     this.el.style.cssText = [
       "display:flex",
       "flex-direction:column",
-      "align-items:flex-start",
-      "align-self:flex-start",
+      "align-items:flex-end",
+      "align-self:flex-end",
       "pointer-events:none",
       "z-index:3",
     ].join(";");
@@ -115,7 +115,7 @@ export class SettingsBar {
       "display:inline-flex",
       "align-items:center",
       "justify-content:center",
-      "align-self:flex-start",
+      "align-self:flex-end",
       "width:28px",
       "height:28px",
       "margin:0",
