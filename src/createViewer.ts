@@ -701,7 +701,8 @@ export class EmbedViewer {
       this.leftChrome.className = "svg3dx-left-chrome";
       this.leftChrome.style.cssText = [
         "position:absolute",
-        "top:10px",
+        // Hosts (e.g. studio drill crumbs) may override via --svg3dx-left-chrome-top.
+        "top:var(--svg3dx-left-chrome-top, 10px)",
         "left:10px",
         "z-index:2",
         "display:flex",
