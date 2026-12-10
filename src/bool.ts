@@ -6,6 +6,7 @@ import {
   resolveAppearance,
   toThreeMaterial,
 } from "./materials.js";
+import { applyModelDisplayMode } from "./creaseEdges.js";
 import { SVG3DX_GLTF_PENDING } from "./gltf.js";
 
 type BuildFn = (
@@ -139,9 +140,13 @@ function csgFromOperands(
   if (!combined) return null;
 
   const appearance = resolveAppearance(styles, library);
-  const out = new THREE.Mesh(acc.geometry, toThreeMaterial(appearance, mode));
+  const material =
+    mode === "wireframe"
+      ? new THREE.MeshBasicMaterial({ visible: false })
+      : toThreeMaterial(appearance, "solid");
+  const out = new THREE.Mesh(acc.geometry, material);
   out.name = `bool-${op}`;
-  return out;
+  return applyModelDisplayMode(out, mode, appearance);
 }
 
 function hasGltfPending(obj: THREE.Object3D): boolean {

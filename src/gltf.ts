@@ -4,7 +4,9 @@ import type { Value } from "./types.js";
 import {
   type MaterialLibrary,
   resolveAppearance,
+  toThreeLineMaterial,
 } from "./materials.js";
+import { creaseEdgesGeometry } from "./creaseEdges.js";
 
 /**
  * Normative glTF Y-up → svg3dx Z-up basis conversion C (§3.2.5):
@@ -273,35 +275,45 @@ function applyOptionalAppearance(
 }
 
 /** Map viewer display mode onto hydrated glTF meshes (clone materials first). */
-function applyDisplayMode(root: THREE.Object3D, mode: string): void {
+function applyDisplayMode(
+  root: THREE.Object3D,
+  mode: string,
+  styles?: Record<string, Value>,
+  library?: MaterialLibrary
+): void {
   if (mode !== "wireframe" && mode !== "hidden-line") return;
+
+  const appearance =
+    styles && library ? resolveAppearance(styles, library) : null;
 
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.geometry) return;
+    if (mesh.userData.svg3dxGltfEdges) return;
+
     const src = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     const cloned = src.map((mat) => {
       if (!mat) return mat;
       const m = mat.clone();
       m.userData.svg3dxOwnedMaterial = true;
-      if ("wireframe" in m) {
-        (m as THREE.MeshStandardMaterial).wireframe = mode === "wireframe";
+      if (mode === "wireframe") {
+        // Crease lines carry the silhouette; hide faces (keep pickable mesh).
+        m.visible = false;
       }
       m.needsUpdate = true;
       return m;
     });
     mesh.material = Array.isArray(mesh.material) ? cloned : cloned[0]!;
 
-    if (mode === "hidden-line" && !mesh.userData.svg3dxGltfEdges) {
-      const edges = new THREE.EdgesGeometry(mesh.geometry);
-      const line = new THREE.LineSegments(
-        edges,
-        new THREE.LineBasicMaterial({ color: 0x222222 })
-      );
-      line.userData.svg3dxGltfEdges = true;
-      mesh.add(line);
-      mesh.userData.svg3dxGltfEdges = true;
-    }
+    const edges = creaseEdgesGeometry(mesh.geometry);
+    const lineMat =
+      mode === "wireframe" && appearance
+        ? toThreeLineMaterial(appearance)
+        : new THREE.LineBasicMaterial({ color: 0x222222 });
+    const line = new THREE.LineSegments(edges, lineMat);
+    line.userData.svg3dxGltfEdges = true;
+    mesh.add(line);
+    mesh.userData.svg3dxGltfEdges = true;
   });
 }
 
@@ -367,7 +379,12 @@ export async function hydrateGltfPlaceholders(
       try {
         const asset = await loadGltfScene(url, documentBaseUrl, assetUrls);
         applyOptionalAppearance(asset, data.styles ?? {}, library);
-        applyDisplayMode(asset, data.mode ?? "solid");
+        applyDisplayMode(
+          asset,
+          data.mode ?? "solid",
+          data.styles ?? {},
+          library
+        );
         const bridge = new THREE.Group();
         bridge.name = "gltf-y-up-to-z-up";
         bridge.userData[SVG3DX_GLTF_INSTANCE] = true;

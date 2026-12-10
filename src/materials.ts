@@ -418,7 +418,8 @@ export function rebindAppearanceMaps(
 
 export function toThreeMaterial(
   appearance: ResolvedAppearance,
-  mode: string,
+  /** Display mode is applied by `applyModelDisplayMode`; kept for call-site compat. */
+  _mode: string,
   opts: { vertexColors?: boolean; textures?: TextureLookup } = {}
 ): THREE.Material {
   const [r, g, b, a] = appearance.color;
@@ -426,17 +427,6 @@ export function toThreeMaterial(
   const transmission = appearance.transmission ?? 0;
   const transparent = a < 1 - 1e-6 || transmission > 1e-6;
   const vertexColors = !!opts.vertexColors;
-
-  if (mode === "wireframe") {
-    return new THREE.MeshBasicMaterial({
-      color,
-      wireframe: true,
-      transparent,
-      opacity: a,
-      vertexColors,
-      side: THREE.DoubleSide,
-    });
-  }
 
   const mat = new THREE.MeshPhysicalMaterial({
     color,

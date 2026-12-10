@@ -23,6 +23,7 @@ import {
   toThreeLineMaterial,
   toThreeMaterial,
 } from "./materials.js";
+import { applyModelDisplayMode } from "./creaseEdges.js";
 import { SVG3DX_GLTF_PENDING, type GltfPendingData } from "./gltf.js";
 
 function num(v: Value | undefined, fallback = 0): number {
@@ -1032,26 +1033,15 @@ function meshFromGeometry(
   vertexColors = false
 ): THREE.Object3D {
   const appearance = resolveAppearance(styles, library);
-  const material = toThreeMaterial(appearance, mode, { vertexColors });
-
+  // Shade as solid; wireframe / hidden-line add crease edges in applyModelDisplayMode.
+  const material =
+    mode === "wireframe"
+      ? new THREE.MeshBasicMaterial({ visible: false })
+      : toThreeMaterial(appearance, "solid", { vertexColors });
   const mesh = new THREE.Mesh(geometry, material);
-  const xf = mat4x3ToMatrix4(transform);
-
-  if (mode === "hidden-line") {
-    const edges = new THREE.EdgesGeometry(geometry);
-    const line = new THREE.LineSegments(
-      edges,
-      new THREE.LineBasicMaterial({ color: 0x222222 })
-    );
-    const g = new THREE.Group();
-    g.add(mesh);
-    g.add(line);
-    g.applyMatrix4(xf);
-    return g;
-  }
-
-  mesh.applyMatrix4(xf);
-  return mesh;
+  const obj = applyModelDisplayMode(mesh, mode, appearance);
+  obj.applyMatrix4(mat4x3ToMatrix4(transform));
+  return obj;
 }
 
 function curveFromGeometry(

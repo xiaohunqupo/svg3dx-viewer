@@ -26,6 +26,11 @@ export {
 } from "./materials.js";
 export type { MaterialLibrary, ResolvedAppearance } from "./materials.js";
 export {
+  CREASE_EDGE_DEGREES,
+  applyModelDisplayMode,
+  creaseEdgesGeometry,
+} from "./creaseEdges.js";
+export {
   TextureRuntime,
   textureLibraryFromResult,
   withTextureLookup,
