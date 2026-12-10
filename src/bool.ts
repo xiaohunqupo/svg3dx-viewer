@@ -24,7 +24,9 @@ const OP_MAP = {
 } as const;
 
 /**
- * Boolean ops via three-bvh-csg. On failure, falls back to a named group of operands.
+ * Boolean ops via three-bvh-csg.
+ * On success: CSG result + hidden operand meshes (Studio reveals them when
+ * drilling into the bool). On glTF-pending / CSG failure: operands only.
  * Result appearance uses the bool container's styles (fill × material).
  */
 export function buildBoolOp(
@@ -40,27 +42,36 @@ export function buildBoolOp(
     if (obj) operands.push(obj);
   }
   if (operands.length === 0) return null;
-  if (operands.length === 1) return operands[0];
+  if (operands.length === 1) return stampOperand(operands[0]!, 0, inst.op);
 
   // glTF triangles exist only after hydrate; fall back and retry after load (§3.3).
   if (operands.some(hasGltfPending)) {
     console.warn(
       "[svg3dx-three] boolean with s3dx:gltf deferred until after mesh load — showing operands meantime"
     );
-    return fallbackGroup(inst.op, operands, inst.styles);
+    return assembleBoolGroup(inst.op, operands, null, inst.styles);
   }
 
   try {
-    return csgFromOperands(operands, inst.op, mode, library, inst.styles);
+    const result = csgFromOperands(
+      operands,
+      inst.op,
+      mode,
+      library,
+      inst.styles
+    );
+    if (!result) return assembleBoolGroup(inst.op, operands, null, inst.styles);
+    return assembleBoolGroup(inst.op, operands, result, inst.styles);
   } catch (err) {
     console.warn("[svg3dx-three] CSG failed, showing operands:", err);
-    return fallbackGroup(inst.op, operands, inst.styles);
+    return assembleBoolGroup(inst.op, operands, null, inst.styles);
   }
 }
 
 /**
  * After glTF hydrate, re-run CSG on deferred boolean fallback groups.
  * Deepest groups first so nested bools resolve inside-out.
+ * Keeps operands as hidden siblings of the CSG result for Studio drill-in.
  */
 export function recomputeBoolFallbacks(
   root: THREE.Object3D,
@@ -75,30 +86,35 @@ export function recomputeBoolFallbacks(
   groups.sort((a, b) => objectDepth(b) - objectDepth(a));
 
   for (const g of groups) {
-    const parent = g.parent;
-    if (!parent) continue;
     if (hasGltfPending(g)) continue;
 
     const op = (g.userData.svg3dxBoolOp as BoolOpName | undefined) ?? "union";
     const styles = (g.userData.svg3dxBoolStyles ?? {}) as Record<string, Value>;
-    const children = [...g.children];
-    if (children.length < 2) continue;
+    const operands = [...g.children];
+    if (operands.length < 2) continue;
 
     let result: THREE.Object3D | null = null;
     try {
-      result = csgFromOperands(children, op, mode, library, styles);
+      result = csgFromOperands(operands, op, mode, library, styles);
     } catch (err) {
       console.warn("[svg3dx-three] deferred CSG failed, keeping operands:", err);
       continue;
     }
     if (!result) continue;
 
-    // CSG brushes used matrixWorld → result is in world space; convert to parent local.
-    parent.updateMatrixWorld(true);
-    const inv = new THREE.Matrix4().copy(parent.matrixWorld).invert();
+    // CSG brushes used matrixWorld → result is in world space; convert to group local.
+    g.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(g.matrixWorld).invert();
     result.applyMatrix4(inv);
-    parent.add(result);
-    parent.remove(g);
+    stampResult(result, op);
+    g.userData.svg3dxBoolHasResult = true;
+    delete g.userData.svg3dxBoolFallback;
+    // Keep operands as hidden siblings for Studio drill-in.
+    for (const o of operands) g.remove(o);
+    g.add(result);
+    for (let i = 0; i < operands.length; i++) {
+      g.add(stampOperand(operands[i]!, i, op, true));
+    }
   }
 }
 
@@ -145,7 +161,7 @@ function csgFromOperands(
       ? new THREE.MeshBasicMaterial({ visible: false })
       : toThreeMaterial(appearance, "solid");
   const out = new THREE.Mesh(acc.geometry, material);
-  out.name = `bool-${op}`;
+  out.name = `bool-${op}-result`;
   return applyModelDisplayMode(out, mode, appearance);
 }
 
@@ -167,16 +183,46 @@ function objectDepth(obj: THREE.Object3D): number {
   return d;
 }
 
-function fallbackGroup(
+function stampResult(obj: THREE.Object3D, op: BoolOpName): void {
+  obj.userData.svg3dxBoolResult = true;
+  obj.userData.svg3dxBoolOp = op;
+  if (!obj.name) obj.name = `bool-${op}-result`;
+}
+
+function stampOperand(
+  obj: THREE.Object3D,
+  index: number,
+  op: BoolOpName,
+  hideUnlessEditing = false
+): THREE.Object3D {
+  obj.userData.svg3dxBoolOperandIndex = index;
+  obj.userData.svg3dxBoolOp = op;
+  obj.userData.svg3dxBoolHasResult = hideUnlessEditing;
+  if (hideUnlessEditing) obj.visible = false;
+  return obj;
+}
+
+/** CSG result (optional) + operands. Operands stay pick-tagged for Studio. */
+function assembleBoolGroup(
   op: BoolOpName,
   operands: THREE.Object3D[],
+  result: THREE.Object3D | null,
   styles: Record<string, Value> | undefined
 ): THREE.Group {
   const g = new THREE.Group();
   g.name = `bool-${op}`;
-  g.userData.svg3dxBoolFallback = true;
   g.userData.svg3dxBoolOp = op;
   g.userData.svg3dxBoolStyles = styles ?? {};
-  for (const o of operands) g.add(o);
+  const hideOperands = !!result;
+  if (result) {
+    stampResult(result, op);
+    g.userData.svg3dxBoolHasResult = true;
+    g.add(result);
+  } else {
+    g.userData.svg3dxBoolFallback = true;
+  }
+  for (let i = 0; i < operands.length; i++) {
+    g.add(stampOperand(operands[i]!, i, op, hideOperands));
+  }
   return g;
 }
