@@ -570,9 +570,9 @@ export function buildPrimitive(
     }
     case "prism": {
       geometry = buildPrismGeometry(
-        param(params, "points"),
-        num(param(params, "height"), 1),
-        hasParam(params, "normal") ? param(params, "normal") : undefined
+        num(param(params, "sides"), 6),
+        num(param(params, "radius"), 50),
+        num(param(params, "height"), 100)
       );
       if (!geometry) return null;
       break;

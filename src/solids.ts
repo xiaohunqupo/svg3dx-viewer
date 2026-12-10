@@ -1,6 +1,5 @@
 import * as THREE from "three";
 import type { Value } from "./types.js";
-import { pointsFromValue } from "./sweep.js";
 import {
   edgesShareSmoothGroup,
   shapeAllowsRevolveCaps,
@@ -131,60 +130,34 @@ export function buildPyramidGeometry(
   return mesh.toGeometry();
 }
 
-/** Prism: polygon base extruded along normal by height. */
+/**
+ * Regular n-gonal prism: base center at origin in XY, extrude along +Z.
+ * Vertex i at (r cos θᵢ, r sin θᵢ, 0) with θᵢ = 2π i / n (i=0 on +X).
+ */
 export function buildPrismGeometry(
-  pointsVal: Value | undefined,
-  height: number,
-  normalVal: Value | undefined
+  sides: number,
+  radius: number,
+  height: number
 ): THREE.BufferGeometry | null {
-  const pts = pointsFromValue(pointsVal);
-  if (pts.length < 3) return null;
-  // Drop closing duplicate
-  if (pts[0]!.distanceToSquared(pts[pts.length - 1]!) < 1e-12) pts.pop();
-  if (pts.length < 3) return null;
-
-  let normal: THREE.Vector3;
-  if (normalVal === undefined) {
-    normal = new THREE.Vector3(0, 0, 1);
-  } else if (
-    (Array.isArray(normalVal) || ArrayBuffer.isView(normalVal)) &&
-    (normalVal as ArrayLike<number>).length >= 3
-  ) {
-    const a = normalVal as ArrayLike<number>;
-    normal = new THREE.Vector3(Number(a[0]), Number(a[1]), Number(a[2]));
-    if (normal.lengthSq() < 1e-12) normal.set(0, 0, 1);
-    else normal.normalize();
-  } else {
-    normal = new THREE.Vector3()
-      .subVectors(pts[1]!, pts[0]!)
-      .cross(new THREE.Vector3().subVectors(pts[2]!, pts[0]!));
-    if (normal.lengthSq() < 1e-12) normal.set(0, 0, 1);
-    else normal.normalize();
-  }
-
+  const n = Math.trunc(sides);
+  if (n < 3 || !(radius > 0)) return null;
   const h = Math.max(height, 1e-6);
-  const top = pts.map((p) => p.clone().addScaledVector(normal, h));
+  const pts: THREE.Vector3[] = [];
+  for (let i = 0; i < n; i++) {
+    const th = (2 * Math.PI * i) / n;
+    pts.push(new THREE.Vector3(radius * Math.cos(th), radius * Math.sin(th), 0));
+  }
+  const top = pts.map((p) => new THREE.Vector3(p.x, p.y, h));
   const mesh = new FlatMeshBuilder();
-
-  // Bottom: reverse winding so outward = −normal
-  const o = new THREE.Vector3();
-  for (const p of pts) o.add(p);
-  o.multiplyScalar(1 / pts.length);
-  for (let i = 0; i < pts.length; i++) {
-    const j = (i + 1) % pts.length;
+  const o = new THREE.Vector3(0, 0, 0);
+  const ot = new THREE.Vector3(0, 0, h);
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    // Bottom: outward = −Z
     mesh.pushTri(o, pts[j]!, pts[i]!);
-  }
-
-  // Top
-  const ot = o.clone().addScaledVector(normal, h);
-  for (let i = 0; i < pts.length; i++) {
-    const j = (i + 1) % pts.length;
+    // Top
     mesh.pushTri(ot, top[i]!, top[j]!);
-  }
-
-  // Sides
-  for (let i = 0; i < pts.length; i++) {
-    const j = (i + 1) % pts.length;
+    // Side
     mesh.pushQuad(pts[i]!, pts[j]!, top[j]!, top[i]!);
   }
   return mesh.toGeometry();
