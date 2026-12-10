@@ -120,6 +120,7 @@ export {
   parseSectionShapes2D,
   REVOLVE_DEFAULT_SECTION_XF,
 } from "./section.js";
+export { pathToPoints } from "./curves.js";
 export { buildSvg2dObjects, getDefaultSvg2dFont } from "./svg2d.js";
 export {
   isSvg3dxDocument,
