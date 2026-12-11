@@ -31,6 +31,17 @@ function vec3(
     const a = v as ArrayLike<number>;
     return new THREE.Vector3(Number(a[0]), Number(a[1]), Number(a[2]));
   }
+  // Trajectory proxy / raw attrs may keep space-separated vectors as strings.
+  if (typeof v === "string") {
+    const nums = v
+      .trim()
+      .split(/[\s,]+/)
+      .filter(Boolean)
+      .map(Number);
+    if (nums.length >= 3 && nums.every((n) => Number.isFinite(n))) {
+      return new THREE.Vector3(nums[0], nums[1], nums[2]);
+    }
+  }
   if (fallback) return new THREE.Vector3(...fallback);
   return null;
 }
@@ -362,9 +373,15 @@ export function lineEndpoints(
   };
 }
 
+export type PathToPointsOptions = {
+  /** Full-circle segment budget for arc sampling (90° → ~segs/4). Default 32. */
+  arcSegs?: number;
+};
+
 function sampleSegment(
   seg: Record<string, Value>,
-  prevPoint?: THREE.Vector3 | null
+  prevPoint?: THREE.Vector3 | null,
+  opts?: PathToPointsOptions
 ): THREE.Vector3[] | null {
   const tag = typeof seg.tag === "string" ? seg.tag : "";
   if (tag === "line") {
@@ -383,7 +400,9 @@ function sampleSegment(
     if (!ends) return null;
     return [ends.from, ends.to];
   }
-  if (tag === "arc") return sampleArc(seg, { prevPoint });
+  if (tag === "arc") {
+    return sampleArc(seg, { prevPoint, segs: opts?.arcSegs ?? 32 });
+  }
   return null;
 }
 
@@ -391,7 +410,10 @@ function sampleSegment(
  * Resolve a core path value (`points` and/or `segments`) to a 3D polyline.
  * Consecutive segment joints are de-duplicated.
  */
-export function pathToPoints(pathVal: Value | undefined): THREE.Vector3[] {
+export function pathToPoints(
+  pathVal: Value | undefined,
+  opts?: PathToPointsOptions
+): THREE.Vector3[] {
   if (pathVal == null) return [];
   if (Array.isArray(pathVal)) return pointsFromValue(pathVal);
 
@@ -405,7 +427,7 @@ export function pathToPoints(pathVal: Value | undefined): THREE.Vector3[] {
       const seg = asMap(s as Value);
       if (!seg) continue;
       const prev = out.length > 0 ? out[out.length - 1]! : null;
-      const pts = sampleSegment(seg, prev);
+      const pts = sampleSegment(seg, prev, opts);
       if (!pts || pts.length === 0) continue;
       for (const p of pts) {
         if (

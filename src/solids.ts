@@ -1,5 +1,7 @@
 import * as THREE from "three";
 import type { Value } from "./types.js";
+import { pathToPoints } from "./curves.js";
+import { applyPathCorners } from "./sweep.js";
 import {
   edgesShareSmoothGroup,
   shapeAllowsRevolveCaps,
@@ -540,21 +542,22 @@ function densifyRing(
 }
 
 /**
- * Best cyclic start index so `target[(i+rot)%n]` lines up with `driver[i]`
- * (by polar angle about each centroid). Used before edge-wise loft matching.
+ * Best cyclic start index so `target[(i+rot)%n]` lines up with `driver[i]`.
+ * Angles are taken in each ring's own plane (not a shared UV) so reoriented
+ * sections (elbow loft) still match by profile parameter.
  */
 function bestRingRotation(
   driver: THREE.Vector3[],
-  target: THREE.Vector3[],
-  u: THREE.Vector3,
-  v: THREE.Vector3
+  target: THREE.Vector3[]
 ): number {
   const n = driver.length;
   if (target.length !== n || n === 0) return 0;
+  const bd = sectionBasis(driver);
+  const bt = sectionBasis(target);
   const cd = ringCentroid(driver);
   const ct = ringCentroid(target);
-  const angD = driver.map((p) => polarAngle(p, cd, u, v));
-  const angT = target.map((p) => polarAngle(p, ct, u, v));
+  const angD = driver.map((p) => polarAngle(p, cd, bd.u, bd.v));
+  const angT = target.map((p) => polarAngle(p, ct, bt.u, bt.v));
   let bestRot = 0;
   let bestScore = Infinity;
   for (let rot = 0; rot < n; rot++) {
@@ -582,12 +585,10 @@ function densifyRingMatchedToDriver(
   driver: THREE.Vector3[],
   target: THREE.Vector3[],
   perEdge: number,
-  u: THREE.Vector3,
-  v: THREE.Vector3,
   driverEdgeGroups?: number[]
 ): THREE.Vector3[] {
   const n = driver.length;
-  const rot = bestRingRotation(driver, target, u, v);
+  const rot = bestRingRotation(driver, target);
   const lineDiv = Math.max(1, perEdge);
   const out: THREE.Vector3[] = [];
   for (let i = 0; i < n; i++) {
@@ -795,6 +796,213 @@ function applyLoftBlend(t: number, blend: string): number {
   }
 }
 
+function asSectionMap(v: Value | undefined): Record<string, Value> | null {
+  if (v && typeof v === "object" && !Array.isArray(v) && !ArrayBuffer.isView(v)) {
+    return v as Record<string, Value>;
+  }
+  return null;
+}
+
+/** Section-frame origin from `s3dx:transform` translation (identity → 0). */
+function sectionOriginFromValue(sectionVal: Value | undefined): THREE.Vector3 {
+  const map = asSectionMap(sectionVal);
+  if (!map) return new THREE.Vector3();
+  const xf = map.transform;
+  let m: ArrayLike<number> | null = null;
+  if (Array.isArray(xf) && xf.length >= 12) {
+    m = xf as number[];
+  } else {
+    const xfMap = asSectionMap(xf as Value | undefined);
+    if (xfMap && Array.isArray(xfMap.m) && (xfMap.m as number[]).length >= 12) {
+      m = xfMap.m as number[];
+    }
+  }
+  if (!m) return new THREE.Vector3();
+  return new THREE.Vector3(Number(m[9]), Number(m[10]), Number(m[11]));
+}
+
+/** Arc-length table for a polyline (cumulative lengths; last = total). */
+function polylineArcTable(pts: THREE.Vector3[]): number[] {
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) {
+    cum.push(cum[i - 1]! + pts[i - 1]!.distanceTo(pts[i]!));
+  }
+  return cum;
+}
+
+/** Closest point on polyline → arc-length parameter in [0, total]. */
+function projectOntoPolyline(
+  pts: THREE.Vector3[],
+  cum: number[],
+  p: THREE.Vector3
+): number {
+  let bestDist = Infinity;
+  let bestS = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i]!;
+    const b = pts[i + 1]!;
+    const ab = b.clone().sub(a);
+    const lenSq = ab.lengthSq();
+    let t = 0;
+    if (lenSq > 1e-20) {
+      t = THREE.MathUtils.clamp(p.clone().sub(a).dot(ab) / lenSq, 0, 1);
+    }
+    const q = a.clone().addScaledVector(ab, t);
+    const d = q.distanceToSquared(p);
+    if (d < bestDist) {
+      bestDist = d;
+      bestS = cum[i]! + Math.sqrt(lenSq) * t;
+    }
+  }
+  return bestS;
+}
+
+/** Sample polyline at arc-length s (clamped). */
+function samplePolylineAtArc(
+  pts: THREE.Vector3[],
+  cum: number[],
+  s: number
+): THREE.Vector3 {
+  const total = cum[cum.length - 1] ?? 0;
+  if (total < 1e-12) return pts[0]!.clone();
+  const target = THREE.MathUtils.clamp(s, 0, total);
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = cum[i]!;
+    const b = cum[i + 1]!;
+    if (target <= b || i === pts.length - 2) {
+      const span = b - a;
+      const t = span > 1e-12 ? (target - a) / span : 0;
+      return new THREE.Vector3().lerpVectors(pts[i]!, pts[i + 1]!, t);
+    }
+  }
+  return pts[pts.length - 1]!.clone();
+}
+
+/** Unit tangent at arc-length s; bisects in/out at sharp vertices. */
+function polylineTangentAt(
+  pts: THREE.Vector3[],
+  cum: number[],
+  s: number
+): THREE.Vector3 {
+  const total = cum[cum.length - 1] ?? 0;
+  if (pts.length < 2 || total < 1e-12) return new THREE.Vector3(1, 0, 0);
+  const target = THREE.MathUtils.clamp(s, 0, total);
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = cum[i]!;
+    const b = cum[i + 1]!;
+    if (target <= b + 1e-9 || i === pts.length - 2) {
+      // Exact interior vertex → miter bisector (same as sweep round frames).
+      if (i > 0 && Math.abs(target - a) < 1e-7) {
+        const tin = pts[i]!.clone().sub(pts[i - 1]!);
+        const tout = pts[i + 1]!.clone().sub(pts[i]!);
+        if (tin.lengthSq() > 1e-20) tin.normalize();
+        if (tout.lengthSq() > 1e-20) tout.normalize();
+        const sum = tin.add(tout);
+        if (sum.lengthSq() > 1e-12) return sum.normalize();
+        return tout;
+      }
+      const seg = pts[i + 1]!.clone().sub(pts[i]!);
+      return seg.lengthSq() > 1e-20 ? seg.normalize() : new THREE.Vector3(1, 0, 0);
+    }
+  }
+  return pts[pts.length - 1]!.clone().sub(pts[pts.length - 2]!).normalize();
+}
+
+function projectPerpToTangent(
+  v: THREE.Vector3,
+  t: THREE.Vector3
+): THREE.Vector3 | null {
+  const p = v.clone().addScaledVector(t, -v.dot(t));
+  return p.lengthSq() > 1e-12 ? p.normalize() : null;
+}
+
+/** Rotate `v` by the same rotation that takes unit `from` → unit `to`. */
+function rotateAlignVec(
+  v: THREE.Vector3,
+  from: THREE.Vector3,
+  to: THREE.Vector3
+): THREE.Vector3 {
+  const f = from.clone().normalize();
+  const t = to.clone().normalize();
+  const dot = THREE.MathUtils.clamp(f.dot(t), -1, 1);
+  if (dot > 1 - 1e-8) return v.clone();
+  if (dot < -1 + 1e-8) {
+    let axis = new THREE.Vector3(0, 1, 0).cross(f);
+    if (axis.lengthSq() < 1e-12) axis = new THREE.Vector3(1, 0, 0).cross(f);
+    axis.normalize();
+    return v.clone().applyAxisAngle(axis, Math.PI);
+  }
+  const axis = new THREE.Vector3().crossVectors(f, t).normalize();
+  return v.clone().applyAxisAngle(axis, Math.acos(dot));
+}
+
+function loftFallbackNormal(t: THREE.Vector3): THREE.Vector3 {
+  let n = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 0, 1), t);
+  if (n.lengthSq() < 1e-12) {
+    n = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), t);
+  }
+  return n.lengthSq() > 1e-12 ? n.normalize() : new THREE.Vector3(0, 1, 0);
+}
+
+/**
+ * Parallel-transport profile axes along the guide (sweep Follow Path).
+ * Keeps the loft face ⊥ path through polyline kinks — slerp of end poses cannot.
+ */
+function transportGuideAxes(
+  pathPts: THREE.Vector3[],
+  cum: number[],
+  s: number,
+  prevT: THREE.Vector3 | null,
+  prevN: THREE.Vector3 | null,
+  prevB: THREE.Vector3 | null,
+  seedN: THREE.Vector3 | null
+): { t: THREE.Vector3; n: THREE.Vector3; b: THREE.Vector3 } {
+  const t = polylineTangentAt(pathPts, cum, s);
+  let n: THREE.Vector3;
+  if (prevN && prevT) {
+    n = rotateAlignVec(prevN, prevT, t);
+  } else if (seedN) {
+    n = projectPerpToTangent(seedN, t) ?? loftFallbackNormal(t);
+  } else {
+    n = loftFallbackNormal(t);
+  }
+  let b = new THREE.Vector3().crossVectors(t, n);
+  if (b.lengthSq() < 1e-12) {
+    n = loftFallbackNormal(t);
+    b = new THREE.Vector3().crossVectors(t, n);
+  }
+  b.normalize();
+  n = new THREE.Vector3().crossVectors(b, t).normalize();
+  if (prevB && b.dot(prevB) < 0) {
+    b.negate();
+    n.negate();
+  }
+  return { t, n, b };
+}
+
+/**
+ * Guide centerline between section origins: sample path subspan, then snap ends.
+ * C(t) = Q(t) + (1-t)(O0-Q0) + t(O1-Q1). Returns null if projection order fails.
+ */
+function guideCenterAt(
+  pathPts: THREE.Vector3[],
+  cum: number[],
+  o0: THREE.Vector3,
+  o1: THREE.Vector3,
+  t: number
+): THREE.Vector3 | null {
+  const s0 = projectOntoPolyline(pathPts, cum, o0);
+  const s1 = projectOntoPolyline(pathPts, cum, o1);
+  if (!(s1 > s0 + 1e-9)) return null;
+  const s = s0 + (s1 - s0) * t;
+  const q = samplePolylineAtArc(pathPts, cum, s);
+  const q0 = samplePolylineAtArc(pathPts, cum, s0);
+  const q1 = samplePolylineAtArc(pathPts, cum, s1);
+  return q
+    .addScaledVector(o0.clone().sub(q0), 1 - t)
+    .addScaledVector(o1.clone().sub(q1), t);
+}
+
 /**
  * Loft / thru-sections between ≥2 sections (each carries its own pose).
  *
@@ -813,14 +1021,39 @@ function applyLoftBlend(t: number, blend: string): number {
 export function buildLoftGeometry(
   sectionsVal: Value | undefined,
   solidRaw: Value | undefined,
-  blendRaw: Value | undefined
+  blendRaw: Value | undefined,
+  pathVal?: Value | undefined
 ): THREE.BufferGeometry | null {
   if (!Array.isArray(sectionsVal) || sectionsVal.length < 2) return null;
   const solid = solidRaw === false || solidRaw === "false" ? false : true;
   const blend =
     typeof blendRaw === "string" ? blendRaw.toLowerCase() : "linear";
 
+  // Dense arcs (inner elbow ridges came from ~8 chords on a 90° arc).
+  // Polyline-only guides get round fillets; segment paths (line+arc) stay as authored.
+  const guideRaw = pathToPoints(pathVal, { arcSegs: 96 });
+  const pathMap =
+    pathVal && typeof pathVal === "object" && !Array.isArray(pathVal)
+      ? (pathVal as Record<string, unknown>)
+      : null;
+  const isPolylineGuide =
+    !!pathMap &&
+    pathMap.points != null &&
+    !(Array.isArray(pathMap.segments) && (pathMap.segments as unknown[]).length > 0);
+  let guidePts = guideRaw;
+  if (isPolylineGuide && guideRaw.length >= 3) {
+    let minEdge = Infinity;
+    for (let i = 0; i < guideRaw.length - 1; i++) {
+      minEdge = Math.min(minEdge, guideRaw[i]!.distanceTo(guideRaw[i + 1]!));
+    }
+    const fillet = Number.isFinite(minEdge) ? Math.max(minEdge * 0.4, 1e-6) : undefined;
+    guidePts = applyPathCorners(guideRaw, "round", fillet);
+  }
+  const guideCum = guidePts.length >= 2 ? polylineArcTable(guidePts) : null;
+  const useGuide = !!(guideCum && (guideCum[guideCum.length - 1] ?? 0) > 1e-9);
+
   const rawPolys: SectionPolyline3D[] = [];
+  const sectionOrigins: THREE.Vector3[] = [];
   for (const p of sectionsVal) {
     // Draft 0.2 section pose is `s3dx:transform` only — same as extrude.
     const poly = sectionToPolyline3D(p as Value, undefined, {
@@ -831,14 +1064,17 @@ export function buildLoftGeometry(
     });
     if (!poly || poly.points.length < 3) return null;
     rawPolys.push(poly);
+    sectionOrigins.push(sectionOriginFromValue(p as Value));
   }
 
-  const basis = sectionBasis(rawPolys[0]!.points);
+  // CCW / ring rotation use each section's own plane — projecting a tilted
+  // ring onto the first section UV collapses it (elbow loft mid-pinch).
   const oriented: THREE.Vector3[][] = [];
   const orientedGroups: number[][] = [];
   for (const poly of rawPolys) {
+    const own = sectionBasis(poly.points);
     const groups = poly.edgeGroups.slice();
-    oriented.push(ensureCcw(poly.points, basis.u, basis.v, groups));
+    oriented.push(ensureCcw(poly.points, own.u, own.v, groups));
     orientedGroups.push(groups);
   }
 
@@ -848,6 +1084,7 @@ export function buildLoftGeometry(
   }
   const driver = oriented[driverIdx]!;
   const driverGroups = orientedGroups[driverIdx]!;
+  const driverBasis = sectionBasis(driver);
   const nEdges = driver.length;
   const perEdge = Math.max(16, Math.ceil(96 / Math.max(nEdges, 1)));
   // softLineEdges: one smooth run per original line seg so densified panels
@@ -860,7 +1097,7 @@ export function buildLoftGeometry(
   const driverCenter = ringCentroid(driver);
 
   const angles = driverDense.map((p) =>
-    polarAngle(p, driverCenter, basis.u, basis.v)
+    polarAngle(p, driverCenter, driverBasis.u, driverBasis.v)
   );
   for (let i = 1; i < angles.length; i++) {
     while (angles[i]! - angles[i - 1]! > Math.PI) angles[i]! -= Math.PI * 2;
@@ -869,50 +1106,192 @@ export function buildLoftGeometry(
 
   const rings: THREE.Vector3[][] = oriented.map((r, idx) => {
     if (idx === driverIdx) return driverDense;
-    // Same topology: edge-param match (corner→corner). Else polar (天圆地方).
+    // Same topology: edge-param match (corner→corner). Else polar (天圆地方)
+    // in the *target* plane — driver UV collapses reoriented / non-coplanar rings.
     if (r.length === driver.length) {
-      return densifyRingMatchedToDriver(
-        driver,
-        r,
-        perEdge,
-        basis.u,
-        basis.v,
-        driverGroups
-      );
+      return densifyRingMatchedToDriver(driver, r, perEdge, driverGroups);
     }
     const c = ringCentroid(r);
-    return angles.map((theta) => hitRingAtAngle(r, c, basis.u, basis.v, theta));
+    const tb = sectionBasis(r);
+    return angles.map((theta) => hitRingAtAngle(r, c, tb.u, tb.v, theta));
   });
 
   const S = rings.length;
-  const centers = rings.map((r) => ringCentroid(r));
-  // Locals relative to section centers — blend law morphs SHAPE only;
-  // centers (pose) still advance linearly in t. Using the same factor for
-  // both made every blend law sample the identical surface (only tessellation
-  // density changed), so examples looked the same.
-  const locals: THREE.Vector3[][] = rings.map((r, ri) =>
-    r.map((p) => p.clone().sub(centers[ri]!))
-  );
+  // No guide: travel between ring centroids. With guide: travel between
+  // section-frame origins along the path.
+  const centers = useGuide
+    ? sectionOrigins.map((o, i) =>
+        o.lengthSq() > 1e-20 ? o.clone() : ringCentroid(rings[i]!)
+      )
+    : rings.map((r) => ringCentroid(r));
+  // No path: UV in section plane + pose slerp.
+  // With path: UV in Follow Path frames + Kabsch-align end UV (no residual
+  // frame roll — that spun generators into a visible spiral / “twist”).
+  const bases = rings.map((r) => sectionBasis(r));
+  const sectionFrames: { n: THREE.Vector3; b: THREE.Vector3 }[] = [];
+  if (useGuide && guidePts && guideCum) {
+    let prevT: THREE.Vector3 | null = null;
+    let prevN: THREE.Vector3 | null = null;
+    let prevB: THREE.Vector3 | null = null;
+    const seedN = bases[0]!.u.clone();
+    for (let i = 0; i < S; i++) {
+      const si = projectOntoPolyline(guidePts, guideCum, centers[i]!);
+      const fr = transportGuideAxes(
+        guidePts,
+        guideCum,
+        si,
+        prevT,
+        prevN,
+        prevB,
+        i === 0 ? seedN : null
+      );
+      sectionFrames.push({ n: fr.n.clone(), b: fr.b.clone() });
+      prevT = fr.t;
+      prevN = fr.n;
+      prevB = fr.b;
+    }
+  }
+  const uvs: { u: number; v: number }[][] = rings.map((r, ri) => {
+    const c = centers[ri]!;
+    if (useGuide && sectionFrames[ri]) {
+      const fr = sectionFrames[ri]!;
+      return r.map((p) => {
+        const d = p.clone().sub(c);
+        return { u: d.dot(fr.n), v: d.dot(fr.b) };
+      });
+    }
+    const b = bases[ri]!;
+    return r.map((p) => {
+      const d = p.clone().sub(c);
+      return { u: d.dot(b.u), v: d.dot(b.v) };
+    });
+  });
+  // Cyclic-shift (and optional reverse) end UV onto the start — keeps vertices
+  // on the authored ring so the final world-row join doesn’t shear/twist.
+  if (useGuide) {
+    for (let s = 0; s < S - 1; s++) {
+      const a = uvs[s]!;
+      const b = uvs[s + 1]!;
+      let bestOff = 0;
+      let bestRev = false;
+      let bestScore = -Infinity;
+      for (const rev of [false, true]) {
+        for (let off = 0; off < count; off++) {
+          let score = 0;
+          for (let i = 0; i < count; i++) {
+            const j = rev
+              ? (count - 1 - ((i + off) % count) + count) % count
+              : (i + off) % count;
+            score += a[i]!.u * b[j]!.u + a[i]!.v * b[j]!.v;
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            bestOff = off;
+            bestRev = rev;
+          }
+        }
+      }
+      if (bestOff === 0 && !bestRev) continue;
+      const reorder = <T,>(arr: T[]): T[] => {
+        const out: T[] = new Array(count);
+        for (let i = 0; i < count; i++) {
+          const j = bestRev
+            ? (count - 1 - ((i + bestOff) % count) + count) % count
+            : (i + bestOff) % count;
+          out[i] = arr[j]!;
+        }
+        return out;
+      };
+      uvs[s + 1] = reorder(b);
+      rings[s + 1] = reorder(rings[s + 1]!);
+    }
+  }
+  const quats = bases.map((b) => {
+    const m = new THREE.Matrix4().makeBasis(b.u, b.v, b.normal);
+    return new THREE.Quaternion().setFromRotationMatrix(m);
+  });
 
-  const loftDiv = Math.max(16, Math.ceil(64 / Math.max(S - 1, 1)));
+  const guideLen =
+    useGuide && guideCum ? (guideCum[guideCum.length - 1] ?? 0) : 0;
+  const loftDiv = useGuide
+    ? Math.max(48, Math.ceil(guideLen / 6))
+    : Math.max(16, Math.ceil(64 / Math.max(S - 1, 1)));
   const skin: THREE.Vector3[][] = [];
+  const xAxis = new THREE.Vector3();
+  const yAxis = new THREE.Vector3();
+  const q = new THREE.Quaternion();
+  const m = new THREE.Matrix4();
   for (let s = 0; s < S - 1; s++) {
+    const q0 = quats[s]!;
+    const q1 = quats[s + 1]!.clone();
+    if (q0.dot(q1) < 0) q1.set(-q1.x, -q1.y, -q1.z, -q1.w);
+    let prevT: THREE.Vector3 | null = null;
+    let prevN: THREE.Vector3 | null = null;
+    let prevB: THREE.Vector3 | null = null;
+    const s0 =
+      useGuide && guidePts && guideCum
+        ? projectOntoPolyline(guidePts, guideCum, centers[s]!)
+        : 0;
+    const s1 =
+      useGuide && guidePts && guideCum
+        ? projectOntoPolyline(guidePts, guideCum, centers[s + 1]!)
+        : 0;
+    if (useGuide && sectionFrames[s] && guidePts && guideCum) {
+      prevN = sectionFrames[s]!.n.clone();
+      prevB = sectionFrames[s]!.b.clone();
+      prevT = polylineTangentAt(guidePts, guideCum, s0);
+    }
     for (let ti = 0; ti < loftDiv; ti++) {
       const t = ti / loftDiv;
       const shapeW = applyLoftBlend(t, blend);
-      const c = new THREE.Vector3().lerpVectors(
-        centers[s]!,
-        centers[s + 1]!,
-        t
-      );
+      let c: THREE.Vector3 | null = null;
+      if (useGuide && guidePts && guideCum) {
+        c = guideCenterAt(
+          guidePts,
+          guideCum,
+          centers[s]!,
+          centers[s + 1]!,
+          t
+        );
+      }
+      if (!c) {
+        c = new THREE.Vector3().lerpVectors(centers[s]!, centers[s + 1]!, t);
+      }
+      if (useGuide && guidePts && guideCum && s1 > s0 + 1e-9) {
+        const sArc = s0 + (s1 - s0) * t;
+        const fr = transportGuideAxes(
+          guidePts,
+          guideCum,
+          sArc,
+          prevT,
+          prevN,
+          prevB,
+          null
+        );
+        xAxis.copy(fr.n);
+        yAxis.copy(fr.b);
+        prevT = fr.t;
+        prevN = fr.n;
+        prevB = fr.b;
+      } else {
+        // No path: pose slerps with centerline t; blend only remaps UV morph.
+        q.copy(q0).slerp(q1, t);
+        m.makeRotationFromQuaternion(q);
+        xAxis.setFromMatrixColumn(m, 0);
+        yAxis.setFromMatrixColumn(m, 1);
+      }
       const row: THREE.Vector3[] = [];
       for (let i = 0; i < count; i++) {
-        const local = new THREE.Vector3().lerpVectors(
-          locals[s]![i]!,
-          locals[s + 1]![i]!,
-          shapeW
+        const a = uvs[s]![i]!;
+        const b = uvs[s + 1]![i]!;
+        const u = a.u + (b.u - a.u) * shapeW;
+        const v = a.v + (b.v - a.v) * shapeW;
+        row.push(
+          c
+            .clone()
+            .addScaledVector(xAxis, u)
+            .addScaledVector(yAxis, v)
         );
-        row.push(c.clone().add(local));
       }
       skin.push(row);
     }
@@ -939,7 +1318,7 @@ export function buildLoftGeometry(
     const n = new THREE.Vector3().crossVectors(edgeT, loftT);
     if (n.lengthSq() < 1e-16) {
       // Degenerate loft step — fall back to section-plane outward.
-      n.crossVectors(edgeT, basis.normal);
+      n.crossVectors(edgeT, driverBasis.normal);
     }
     if (n.lengthSq() < 1e-16) n.set(1, 0, 0);
     else n.normalize();

@@ -51,6 +51,86 @@ export function parseProfile(section: Value | undefined): Profile2D | null {
   return { ring: sec.ring };
 }
 
+function asMap(v: Value | undefined): Record<string, Value> | null {
+  if (v && typeof v === "object" && !Array.isArray(v) && !ArrayBuffer.isView(v)) {
+    return v as Record<string, Value>;
+  }
+  return null;
+}
+
+/** Section `s3dx:transform` as Matrix4 (identity if unset). */
+function sectionTransformMatrix(section: Value | undefined): THREE.Matrix4 {
+  const map = asMap(section);
+  if (!map) return new THREE.Matrix4();
+  const xf = map.transform;
+  let m: ArrayLike<number> | null = null;
+  if (Array.isArray(xf) && xf.length >= 12) {
+    m = xf as number[];
+  } else {
+    const xfMap = asMap(xf as Value | undefined);
+    if (xfMap && Array.isArray(xfMap.m) && (xfMap.m as number[]).length >= 12) {
+      m = xfMap.m as number[];
+    }
+  }
+  if (!m) return new THREE.Matrix4();
+  const mat = new THREE.Matrix4();
+  mat.set(
+    Number(m[0]),
+    Number(m[3]),
+    Number(m[6]),
+    Number(m[9]),
+    Number(m[1]),
+    Number(m[4]),
+    Number(m[7]),
+    Number(m[10]),
+    Number(m[2]),
+    Number(m[5]),
+    Number(m[8]),
+    Number(m[11]),
+    0,
+    0,
+    0,
+    1
+  );
+  return mat;
+}
+
+/** |n·t| below this → coplanar; do not build. */
+const SWEEP_COPLANAR_DOT = 1e-3;
+/** |n·t| below cos(30°) → warn (section not perpendicular enough). */
+const SWEEP_TILT_WARN_DOT = Math.cos((30 * Math.PI) / 180);
+
+type SectionAttitude = {
+  /** |sectionNormal · pathTangent| */
+  align: number;
+  /** Profile +u from section +X/+Y projected onto ⊥t; null if unusable. */
+  initialN: THREE.Vector3 | null;
+};
+
+/**
+ * Resolve section vs path-start attitude (Follow Path).
+ * Coplanar (align≈0) → caller must not build.
+ */
+function resolveSectionAttitude(
+  section: Value | undefined,
+  t: THREE.Vector3
+): SectionAttitude {
+  const xf = sectionTransformMatrix(section);
+  const xAxis = new THREE.Vector3().setFromMatrixColumn(xf, 0);
+  const yAxis = new THREE.Vector3().setFromMatrixColumn(xf, 1);
+  const zAxis = new THREE.Vector3().setFromMatrixColumn(xf, 2);
+  if (zAxis.lengthSq() < 1e-12) {
+    return { align: 0, initialN: null };
+  }
+  zAxis.normalize();
+  const align = Math.abs(zAxis.dot(t));
+  if (align < SWEEP_COPLANAR_DOT) {
+    return { align, initialN: null };
+  }
+  const initialN = projectPerp(xAxis, t) ?? projectPerp(yAxis, t);
+  return { align, initialN };
+}
+
 type Frame = {
   origin: THREE.Vector3;
   /** Path tangent (section normal). */
@@ -124,12 +204,9 @@ function rotateAlign(
   return v.clone().applyAxisAngle(axis, angle);
 }
 
-function initialNormal(
-  t: THREE.Vector3,
-  orient: string,
-  refDir: THREE.Vector3 | null
-): THREE.Vector3 {
-  if ((orient === "fixed" || orient === "parallel") && refDir) {
+/** Degenerate-frame fallback only (n∥t mid-path). First frame uses section/refDir. */
+function initialNormal(t: THREE.Vector3, refDir: THREE.Vector3 | null): THREE.Vector3 {
+  if (refDir) {
     const n = refDir.clone().addScaledVector(t, -refDir.dot(t));
     if (n.lengthSq() > 1e-12) return n.normalize();
   }
@@ -149,6 +226,7 @@ const CORNER_DOT = Math.cos((25 * Math.PI) / 180);
  * Expand a control polyline with automatic round corners (fillet).
  * `bevel` / `miter` leave vertices as-is (frame join differs later).
  */
+/** Fillet sharp polyline corners (shared by sweep + loft guides). */
 export function applyPathCorners(
   path: THREE.Vector3[],
   corner: string,
@@ -275,52 +353,39 @@ function projectPerp(v: THREE.Vector3, t: THREE.Vector3): THREE.Vector3 | null {
 
 /**
  * Section frame at a point: profile (u,v) → n, b; path tangent → t.
- * - frenet: parallel-transport previous frame (banks with the turn)
- * - fixed: IFC FixedReference — profile +u (=n) from projecting refDir
- * - parallel: keep profile +v (=b) aligned with refDir (no bank / Z-up style)
+ * Default: parallel transport about t_in×t_out (banks with the turn).
+ * With refDir: IFC FixedReference — profile +u (=n) from projecting refDir.
  */
 function makeFrame(
   origin: THREE.Vector3,
   t: THREE.Vector3,
   prev: Frame | null,
-  orient: string,
   refDir: THREE.Vector3 | null
 ): Frame {
   let n: THREE.Vector3;
-  if (orient === "fixed" && refDir) {
+  if (refDir) {
     const projected = projectPerp(refDir, t);
     if (projected) {
       n = projected;
     } else if (prev) {
       n = rotateAlign(prev.n, prev.t, t);
     } else {
-      n = initialNormal(t, "frenet", null);
-    }
-  } else if (orient === "parallel" && refDir) {
-    // b ≈ refDir (projected); n = up × t so that t×n = up after ortho.
-    const up = projectPerp(refDir, t);
-    if (up) {
-      n = new THREE.Vector3().crossVectors(up, t).normalize();
-    } else if (prev) {
-      n = rotateAlign(prev.n, prev.t, t);
-    } else {
-      n = initialNormal(t, "frenet", null);
+      n = initialNormal(t, null);
     }
   } else if (prev) {
     n = rotateAlign(prev.n, prev.t, t);
   } else {
-    n = initialNormal(t, orient, refDir);
+    n = initialNormal(t, null);
   }
   let b = new THREE.Vector3().crossVectors(t, n).normalize();
   if (b.lengthSq() < 1e-12) {
     // Degenerate n∥t — rebuild from a world axis.
-    n = initialNormal(t, "frenet", null);
+    n = initialNormal(t, null);
     b = new THREE.Vector3().crossVectors(t, n).normalize();
   }
   n = new THREE.Vector3().crossVectors(b, t).normalize();
   // Keep frame chirality continuous — prevents ±b flips at fixed-ref singularities
-  // (refDir nearly parallel to tangent), which otherwise double the height AABB
-  // and make `fixed` look like a thick upright wall similar to `frenet`.
+  // (refDir nearly parallel to tangent), which otherwise double the height AABB.
   if (prev && b.dot(prev.b) < 0) {
     b.negate();
     n.negate();
@@ -335,22 +400,25 @@ function makeFrame(
  */
 function buildFrames(
   path: THREE.Vector3[],
-  orient: string,
   refDir: THREE.Vector3 | null,
-  corner: string = "round"
+  corner: string = "round",
+  /** When set and no refDir, seeds the first frame’s +u (section pose). */
+  initialN: THREE.Vector3 | null = null
 ): Frame[] {
   const pts = dedupePolyline(path);
   if (pts.length < 2) return [];
 
   const frames: Frame[] = [];
   const tFirst = pts[1]!.clone().sub(pts[0]!).normalize();
-  frames.push(makeFrame(pts[0]!, tFirst, null, orient, refDir));
+  // Seed first frame from section pose when not using FixedReference.
+  const startRef = refDir ?? initialN;
+  frames.push(makeFrame(pts[0]!, tFirst, null, startRef));
 
   for (let i = 1; i < pts.length; i++) {
     const prev = frames[frames.length - 1]!;
     if (i === pts.length - 1) {
       const t = pts[i]!.clone().sub(pts[i - 1]!).normalize();
-      frames.push(makeFrame(pts[i]!, t, prev, orient, refDir));
+      frames.push(makeFrame(pts[i]!, t, prev, refDir));
       continue;
     }
 
@@ -359,16 +427,16 @@ function buildFrames(
     const kink = tin.dot(tout) < CORNER_DOT;
 
     if (kink && (corner === "bevel" || corner === "miter")) {
-      frames.push(makeFrame(pts[i]!, tin, prev, orient, refDir));
+      frames.push(makeFrame(pts[i]!, tin, prev, refDir));
       const afterIn = frames[frames.length - 1]!;
-      const out = makeFrame(pts[i]!, tout, afterIn, orient, refDir);
+      const out = makeFrame(pts[i]!, tout, afterIn, refDir);
       out.bevelSeam = true;
       frames.push(out);
     } else {
       const sum = tin.clone().add(tout);
       const t =
         sum.lengthSq() < 1e-12 ? tout.clone() : sum.normalize();
-      frames.push(makeFrame(pts[i]!, t, prev, orient, refDir));
+      frames.push(makeFrame(pts[i]!, t, prev, refDir));
     }
   }
 
@@ -859,7 +927,6 @@ function appendSlottedRadialWall(
 export function buildSweepGeometry(
   sectionVal: Value | undefined,
   pathVal: Value | undefined,
-  orientRaw: Value | undefined,
   refDirVal: Value | undefined,
   solidRaw: Value | undefined,
   outerCornerRaw?: Value | undefined,
@@ -872,8 +939,6 @@ export function buildSweepGeometry(
   const rawPts = pathToPoints(pathVal);
   if (!profile || rawPts.length < 2) return null;
 
-  const orient =
-    typeof orientRaw === "string" ? orientRaw.toLowerCase() : "frenet";
   const solid = solidRaw === false || solidRaw === "false" ? false : true;
   const sides = resolveCornerSides(
     outerCornerRaw,
@@ -897,7 +962,28 @@ export function buildSweepGeometry(
     : dedupePolyline(rawPts);
   // Equal round → shaped path; otherwise dual-frame joins at kinks.
   const frameStyle = shaped ? shaped.mode : "bevel";
-  const frames = buildFrames(pathPts, orient, refDir, frameStyle);
+  const t0 = pathPts[1]!.clone().sub(pathPts[0]!).normalize();
+  const attitude = resolveSectionAttitude(sectionVal, t0);
+  if (attitude.align < SWEEP_COPLANAR_DOT) {
+    console.warn(
+      "[svg3dx] s3dx:sweep: section coplanar with path start — no solid"
+    );
+    return null;
+  }
+  if (attitude.align < SWEEP_TILT_WARN_DOT) {
+    console.warn(
+      "[svg3dx] s3dx:sweep: section not perpendicular to path start"
+    );
+  }
+  // Follow Path: roll from section axes (or refDir). No world-axis invent.
+  const initialN = refDir ? null : attitude.initialN;
+  if (!refDir && !initialN) {
+    console.warn(
+      "[svg3dx] s3dx:sweep: cannot resolve section +u from section axes — no solid"
+    );
+    return null;
+  }
+  const frames = buildFrames(pathPts, refDir, frameStyle, initialN);
   if (frames.length < 2) return null;
 
   const ring = profile.ring;
@@ -994,7 +1080,7 @@ export function buildPipeGeometry(
     ? applyPathCorners(rawPts, shaped.mode, shaped.radius)
     : dedupePolyline(rawPts);
   const frameStyle = shaped ? shaped.mode : "bevel";
-  const frames = buildFrames(pathPts, "frenet", null, frameStyle);
+  const frames = buildFrames(pathPts, null, frameStyle);
   if (frames.length < 2) return null;
 
   const hasInner =

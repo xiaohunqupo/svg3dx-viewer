@@ -610,7 +610,8 @@ export function buildPrimitive(
       geometry = buildLoftGeometry(
         param(params, "sections"),
         param(params, "solid"),
-        param(params, "blend")
+        param(params, "blend"),
+        param(params, "path")
       );
       if (!geometry) return null;
       break;
@@ -629,7 +630,6 @@ export function buildPrimitive(
       geometry = buildSweepGeometry(
         param(params, "section"),
         param(params, "path"),
-        param(params, "orient"),
         param(params, "refDir"),
         param(params, "solid"),
         param(params, "outerCorner"),
