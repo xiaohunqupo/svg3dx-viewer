@@ -17,8 +17,11 @@ export function getDefaultSvg2dFont(): Font {
 
 /**
  * Turn ordinary SVG markup into Z-up world primitives on the XY plane
- * (svg3dx: XY = paper plane, +Z up; SVG y-down is flipped to world +Y).
- * s3dx:* elements are ignored.
+ * (svg3dx: XY = paper plane, +Z up). s3dx:* elements are ignored.
+ *
+ * Authoring: SVG paper coords (y grows downward). This layer mirrors Y so
+ * paper-up maps to world +Y: world (x, y) ≈ (svgX, −svgY). To place a label
+ * at world Y = W, write `y="-W"` (same X as the 3D content).
  *
  * Text uses font outline → ShapeGeometry (vector mesh, stays sharp when zoomed).
  * Supported: text, rect, circle, ellipse, line, polyline, polygon, path, g,
