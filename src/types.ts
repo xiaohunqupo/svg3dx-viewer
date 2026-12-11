@@ -102,6 +102,8 @@ export type GeometryInstruction =
   | {
       type: "primitive";
       node_id: string;
+      /** XML `id` when present (animateTransform / pick). */
+      id?: string | null;
       kind: string;
       params: Record<string, Value>;
       styles: Record<string, Value>;

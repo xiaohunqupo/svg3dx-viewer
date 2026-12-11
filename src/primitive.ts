@@ -26,6 +26,8 @@ import {
 import { applyModelDisplayMode } from "./creaseEdges.js";
 import { SVG3DX_GLTF_PENDING, type GltfPendingData } from "./gltf.js";
 
+let warnedInstancePlaceholder = false;
+
 function num(v: Value | undefined, fallback = 0): number {
   return typeof v === "number" ? v : fallback;
 }
@@ -311,10 +313,16 @@ export function buildThreeObject(
         inst.styles,
         library
       );
-      if (obj && treePath) {
-        tagObject(obj, treePath, { nodeId: inst.node_id });
+      if (obj) {
+        if (inst.id) obj.name = inst.id;
+        if (treePath) {
+          tagObject(obj, treePath, {
+            groupId: inst.id ?? undefined,
+            nodeId: inst.node_id,
+          });
+        }
+        hooks.afterObjectBuilt?.(obj, inst);
       }
-      if (obj) hooks.afterObjectBuilt?.(obj, inst);
       return obj;
     }
     case "group": {
@@ -347,6 +355,14 @@ export function buildThreeObject(
       }
       g.updateMatrix();
       g.applyMatrix4(mat4x3ToMatrix4(inst.transform.m));
+      // retainInactive keeps skipped if/if-not trees; hide unless a host reveals.
+      if (inst.inactive) {
+        g.visible = false;
+        g.userData.conditionInactive = true;
+        g.traverse((child) => {
+          child.userData.conditionInactive = true;
+        });
+      }
       hooks.afterObjectBuilt?.(g, inst);
       return g;
     }
@@ -380,6 +396,13 @@ export function buildThreeObject(
       return g;
     }
     case "instance": {
+      // Core currently inlines `<s3dx:use>` as group trees; Instance is latent.
+      if (!warnedInstancePlaceholder) {
+        warnedInstancePlaceholder = true;
+        console.warn(
+          "[svg3dx-viewer] GeometryInstruction `instance` has no defs resolve yet; empty placeholder"
+        );
+      }
       const g = new THREE.Group();
       g.name = `use:${inst.group_id}`;
       if (treePath) {

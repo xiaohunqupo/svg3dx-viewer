@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { Value } from "./types.js";
-import { pointsFromValue } from "./sweep.js";
+import { pointsFromValue } from "./valuePoints.js";
 
 function asMap(v: Value | undefined): Record<string, Value> | null {
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;

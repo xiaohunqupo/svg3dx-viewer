@@ -35,6 +35,7 @@ cd ..\svg3dx-core
 
 cd ..\svg3dx-viewer
 npm install
+npm test                      # vitest unit tests (no wasm required)
 npm run dev                   # examples/embed
 ```
 
@@ -43,9 +44,10 @@ npm run dev                   # examples/embed
 GitHub Actions (`.github/workflows/ci.yml`) on `main` / PR:
 
 1. Checkout sibling `svg3dx-core` + `svg3dx`
-2. `wasm-pack` → core `pkg/`
-3. `tsc` library build + Vite embed example
-4. Upload `dist` / `examples/embed-dist` artifacts
+2. `npm test` (Vitest unit tests)
+3. `wasm-pack` → core `pkg/`
+4. `tsc` library build + Vite embed example
+5. Upload `dist` / `examples/embed-dist` artifacts
 
 ## Embedding
 

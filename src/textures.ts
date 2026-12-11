@@ -353,6 +353,8 @@ export class TextureRuntime {
   private cache = new Map<string, THREE.Texture>();
   private loading = new Map<string, Promise<THREE.Texture>>();
   private disposed = false;
+  /** Bumped on every cache wipe so in-flight loads do not write stale maps. */
+  private loadEpoch = 0;
   private documentBaseUrl?: string;
   private assetUrls?: GltfAssetUrlMap;
   private onUpdated?: () => void;
@@ -421,6 +423,7 @@ export class TextureRuntime {
     // Progressive bind syncs early, then finishProgressiveBind syncs again.
     // Rebuilding would dispose DataTextures already assigned to live materials.
     if (next === this.fingerprint) return;
+    this.disposed = false;
     this.disposeTextures();
     this.fingerprint = next;
     this.library = textureLibraryFromResult(textures);
@@ -469,6 +472,7 @@ export class TextureRuntime {
   }
 
   async ensure(id: string): Promise<THREE.Texture> {
+    if (this.disposed) return whiteTexture();
     const hit = this.cache.get(id);
     if (hit) return hit;
     const pending = this.loading.get(id);
@@ -478,8 +482,26 @@ export class TextureRuntime {
     try {
       return await promise;
     } finally {
-      this.loading.delete(id);
+      // Only clear if we still own the slot (a newer ensure may have replaced it).
+      if (this.loading.get(id) === promise) this.loading.delete(id);
     }
+  }
+
+  /**
+   * Drop cached `fn=image` maps so the next `ensure` resolves against the
+   * current document base / asset URL map. Procedural bakes stay.
+   */
+  invalidateExternalMaps(): void {
+    this.loadEpoch += 1;
+    for (const [id, desc] of this.library) {
+      if ((desc.fn_name || "").toLowerCase() !== "image") continue;
+      const tex = this.cache.get(id);
+      if (tex) {
+        tex.dispose();
+        this.cache.delete(id);
+      }
+    }
+    this.loading.clear();
   }
 
   /**
@@ -500,10 +522,11 @@ export class TextureRuntime {
   }
 
   private async loadOne(id: string): Promise<THREE.Texture> {
+    const epoch = this.loadEpoch;
     const desc = this.library.get(id);
     if (!desc || desc.valid === false) {
       const tex = whiteTexture();
-      this.cache.set(id, tex);
+      this.commitLoaded(id, tex, epoch);
       return tex;
     }
     const fn = (desc.fn_name || "").toLowerCase();
@@ -514,7 +537,7 @@ export class TextureRuntime {
           `[svg3dx-viewer] texture '${id}' image href missing or data: forbidden`
         );
         const tex = whiteTexture();
-        this.cache.set(id, tex);
+        this.commitLoaded(id, tex, epoch);
         return tex;
       }
       try {
@@ -524,29 +547,45 @@ export class TextureRuntime {
         }
         const loader = new THREE.TextureLoader();
         const tex = await loader.loadAsync(url);
+        if (this.disposed || epoch !== this.loadEpoch) {
+          tex.dispose();
+          return whiteTexture();
+        }
         applyTextureTransform(tex, desc, this.anisotropy);
         if (desc.color_space === "srgb") {
           tex.colorSpace = THREE.SRGBColorSpace;
         } else if (desc.color_space === "linear") {
           tex.colorSpace = THREE.NoColorSpace;
         }
-        this.cache.set(id, tex);
+        this.commitLoaded(id, tex, epoch);
         this.onUpdated?.();
         return tex;
       } catch (err) {
         console.warn(`[svg3dx-viewer] failed to load texture '${id}'`, err);
         const tex = whiteTexture();
-        this.cache.set(id, tex);
+        this.commitLoaded(id, tex, epoch);
         return tex;
       }
     }
 
+    if (this.disposed || epoch !== this.loadEpoch) return whiteTexture();
     const tex = this.cacheProcedural(desc);
     this.onUpdated?.();
     return tex;
   }
 
+  /** Cache a loaded map only if this load generation is still current. */
+  private commitLoaded(
+    id: string,
+    tex: THREE.Texture,
+    epoch: number
+  ): void {
+    if (this.disposed || epoch !== this.loadEpoch) return;
+    this.cache.set(id, tex);
+  }
+
   private disposeTextures(): void {
+    this.loadEpoch += 1;
     for (const tex of this.cache.values()) {
       tex.dispose();
     }

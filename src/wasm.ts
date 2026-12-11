@@ -18,14 +18,22 @@ type WasmSession = {
   progressiveTotalHint(): number | undefined;
   setParams(params_json: string): unknown;
   patchParams(params_json: string): unknown;
+  /** Store group-scoped overrides without re-eval. */
+  replaceScopedParams?(scoped_json: string): void;
+  setScopedParams?(scoped_json: string): unknown;
+  clearParam?(name: string): unknown;
   setModel(model?: string | null): unknown;
   setExtraDefs(extra_defs_json: string): unknown;
   setRetainInactive(retain: boolean): unknown;
   reload(input: string): unknown;
+  evaluate?(): unknown;
+  declaredParams?(): unknown;
   /** Host attribute resolve: `{ ok, value }` or `{ ok: false, warning }`. */
   resolveAttr?(raw: string): unknown;
   revision(): bigint | number;
   lastUpdate(): unknown;
+  lastUpdateJson?(): string;
+  resultJson?(): string;
 };
 
 type WasmSessionCtor = {
@@ -53,8 +61,30 @@ type WasmPkg = {
     retain_inactive?: boolean | null,
     extra_defs_json?: string | null
   ) => unknown;
+  optimizeXml?: (input: string, options_json?: string | null) => string;
+  serializeXml?: (input: string) => string;
+  openSvg3dxz?: (data: Uint8Array | ArrayBuffer) => WasmPackageHandle;
+  openDocumentBytes?: (
+    data: Uint8Array | ArrayBuffer,
+    hint?: string | null
+  ) => WasmPackageHandle;
+  Svg3dxPackageBuilder?: new (main_xml: string) => WasmPackageBuilder;
   Svg3dxSession: WasmSessionCtor;
   default?: unknown;
+};
+
+type WasmPackageHandle = {
+  mainXml: string;
+  assetPaths(): string[];
+  assetBytes(path: string): Uint8Array | undefined;
+  write(): Uint8Array;
+  free?(): void;
+};
+
+type WasmPackageBuilder = {
+  setAsset(path: string, data: Uint8Array): void;
+  write(): Uint8Array;
+  free?(): void;
 };
 
 export type ParseSvgOptions = {
@@ -122,19 +152,24 @@ async function defaultPkgImport(): Promise<WasmPkg> {
   return import("svg3dx-ffi-wasm") as unknown as Promise<WasmPkg>;
 }
 
-/** Load WASM from svg3dx-core. Safe to call multiple times. */
+/** Load WASM from svg3dx-core. Safe to call multiple times; failed loads can retry. */
 export async function initWasm(
   importPkg: () => Promise<WasmPkg> = defaultPkgImport
 ): Promise<void> {
   if (pkg) return;
   if (initPromise) return initPromise;
   initPromise = (async () => {
-    const loaded = await importPkg();
-    const init = loaded.default;
-    if (typeof init === "function") {
-      await (init as (module_or_path?: unknown) => Promise<unknown>)();
+    try {
+      const loaded = await importPkg();
+      const init = loaded.default;
+      if (typeof init === "function") {
+        await (init as (module_or_path?: unknown) => Promise<unknown>)();
+      }
+      pkg = loaded;
+    } catch (err) {
+      initPromise = null;
+      throw err;
     }
-    pkg = loaded;
   })();
   return initPromise;
 }
@@ -251,6 +286,43 @@ export class DocumentEvalSession {
     return normalizeUpdate(this.inner.patchParams(JSON.stringify(params)));
   }
 
+  /**
+   * Store group-scoped custom-property overrides without re-evaluating.
+   * Call `setParams` / `evaluate` afterward. No-op on older WASM builds.
+   */
+  replaceScopedParams(scoped: Record<string, ParamMap>): void {
+    if (typeof this.inner.replaceScopedParams !== "function") return;
+    this.inner.replaceScopedParams(JSON.stringify(scoped));
+  }
+
+  /** Replace group-scoped overrides and re-evaluate (null if WASM lacks API). */
+  setScopedParams(scoped: Record<string, ParamMap>): UpdateResult | null {
+    if (typeof this.inner.setScopedParams !== "function") return null;
+    return normalizeUpdate(this.inner.setScopedParams(JSON.stringify(scoped)));
+  }
+
+  clearParam(name: string): UpdateResult | null {
+    if (typeof this.inner.clearParam !== "function") return null;
+    return normalizeUpdate(this.inner.clearParam(name));
+  }
+
+  evaluate(): UpdateResult | null {
+    if (typeof this.inner.evaluate !== "function") return null;
+    return normalizeUpdate(this.inner.evaluate());
+  }
+
+  /**
+   * Declared custom properties from the document (`external` = `:root` direct literals).
+   * Empty array when WASM lacks the export.
+   */
+  declaredParams(): import("./params.js").DeclaredParam[] {
+    if (typeof this.inner.declaredParams !== "function") return [];
+    const raw = reviveMaps(this.inner.declaredParams());
+    return Array.isArray(raw)
+      ? (raw as import("./params.js").DeclaredParam[])
+      : [];
+  }
+
   setModel(model?: string): UpdateResult {
     return normalizeUpdate(this.inner.setModel(model ?? undefined));
   }
@@ -303,6 +375,106 @@ export class DocumentEvalSession {
   dispose(): void {
     try {
       this.inner.free();
+    } catch {
+      /* already freed */
+    }
+  }
+}
+
+export type OptimizeXmlResult = {
+  xml: string;
+  changed: boolean;
+  stats: Record<string, number>;
+};
+
+/** Optimize document XML (null if WASM build lacks `optimizeXml`). */
+export async function optimizeXml(
+  input: string,
+  options?: Record<string, boolean>
+): Promise<OptimizeXmlResult | null> {
+  await initWasm();
+  const p = requirePkg();
+  if (typeof p.optimizeXml !== "function") return null;
+  const raw = p.optimizeXml(
+    input,
+    options ? JSON.stringify(options) : undefined
+  );
+  return JSON.parse(raw) as OptimizeXmlResult;
+}
+
+/** Pretty DOM round-trip serialize (null if WASM lacks `serializeXml`). */
+export async function serializeXml(input: string): Promise<string | null> {
+  await initWasm();
+  const p = requirePkg();
+  if (typeof p.serializeXml !== "function") return null;
+  const raw = JSON.parse(p.serializeXml(input)) as { xml?: string };
+  return typeof raw.xml === "string" ? raw.xml : null;
+}
+
+export type OpenedSvg3dxPackage = {
+  mainXml: string;
+  assetPaths: string[];
+  assetBytes: (path: string) => Uint8Array | undefined;
+  write: () => Uint8Array;
+  dispose: () => void;
+};
+
+function wrapPackageHandle(h: WasmPackageHandle): OpenedSvg3dxPackage {
+  return {
+    mainXml: h.mainXml,
+    assetPaths: h.assetPaths(),
+    assetBytes: (path) => h.assetBytes(path),
+    write: () => h.write(),
+    dispose: () => {
+      try {
+        h.free?.();
+      } catch {
+        /* already freed */
+      }
+    },
+  };
+}
+
+/** Open a `.svg3dxz` ZIP (null if WASM lacks the export). */
+export async function openSvg3dxz(
+  data: Uint8Array | ArrayBuffer
+): Promise<OpenedSvg3dxPackage | null> {
+  await initWasm();
+  const p = requirePkg();
+  if (typeof p.openSvg3dxz !== "function") return null;
+  const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+  return wrapPackageHandle(p.openSvg3dxz(bytes));
+}
+
+/** Open standalone `.svg3dx` UTF-8 or `.svg3dxz` ZIP by bytes + filename hint. */
+export async function openDocumentBytes(
+  data: Uint8Array | ArrayBuffer,
+  hint?: string
+): Promise<OpenedSvg3dxPackage | null> {
+  await initWasm();
+  const p = requirePkg();
+  if (typeof p.openDocumentBytes !== "function") return null;
+  const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+  return wrapPackageHandle(p.openDocumentBytes(bytes, hint ?? undefined));
+}
+
+/** Build a `.svg3dxz` package (null if WASM lacks the builder). */
+export async function createSvg3dxzPackage(
+  mainXml: string,
+  assets: Record<string, Uint8Array> = {}
+): Promise<Uint8Array | null> {
+  await initWasm();
+  const p = requirePkg();
+  if (typeof p.Svg3dxPackageBuilder !== "function") return null;
+  const builder = new p.Svg3dxPackageBuilder(mainXml);
+  try {
+    for (const [path, bytes] of Object.entries(assets)) {
+      builder.setAsset(path, bytes);
+    }
+    return builder.write();
+  } finally {
+    try {
+      builder.free?.();
     } catch {
       /* already freed */
     }

@@ -42,7 +42,10 @@ export function buildBoolOp(
     if (obj) operands.push(obj);
   }
   if (operands.length === 0) return null;
-  if (operands.length === 1) return stampOperand(operands[0]!, 0, inst.op);
+  // Single operand: wrap for Studio drill-in; not a CSG failure.
+  if (operands.length === 1) {
+    return assembleBoolGroup(inst.op, operands, null, inst.styles, false);
+  }
 
   // glTF triangles exist only after hydrate; fall back and retry after load (§3.3).
   if (operands.some(hasGltfPending)) {
@@ -128,19 +131,30 @@ function csgFromOperands(
   const evaluator = new Evaluator();
   const csgOp = OP_MAP[op];
 
+  /** All meshes under an operand, unioned into one brush (groups / glTF). */
   const toBrush = (obj: THREE.Object3D): Brush | null => {
     const meshes: THREE.Mesh[] = [];
     obj.traverse((c) => {
-      if ((c as THREE.Mesh).isMesh) meshes.push(c as THREE.Mesh);
+      if ((c as THREE.Mesh).isMesh && (c as THREE.Mesh).geometry) {
+        meshes.push(c as THREE.Mesh);
+      }
     });
-    const mesh = meshes[0];
-    if (!mesh?.geometry) return null;
-    mesh.updateWorldMatrix(true, false);
-    const brush = new Brush(mesh.geometry.clone());
-    brush.material = mesh.material;
-    brush.applyMatrix4(mesh.matrixWorld);
-    brush.updateMatrixWorld(true);
-    return brush;
+    if (meshes.length === 0) return null;
+
+    let acc: Brush | null = null;
+    for (const mesh of meshes) {
+      mesh.updateWorldMatrix(true, false);
+      const brush = new Brush(mesh.geometry.clone());
+      brush.material = mesh.material;
+      brush.applyMatrix4(mesh.matrixWorld);
+      brush.updateMatrixWorld(true);
+      if (!acc) {
+        acc = brush;
+        continue;
+      }
+      acc = evaluator.evaluate(acc, brush, ADDITION);
+    }
+    return acc;
   };
 
   let acc = toBrush(operands[0]!);
@@ -207,7 +221,9 @@ function assembleBoolGroup(
   op: BoolOpName,
   operands: THREE.Object3D[],
   result: THREE.Object3D | null,
-  styles: Record<string, Value> | undefined
+  styles: Record<string, Value> | undefined,
+  /** When true (default), mark deferred/failed CSG for later recompute. */
+  markFallback = true
 ): THREE.Group {
   const g = new THREE.Group();
   g.name = `bool-${op}`;
@@ -218,7 +234,7 @@ function assembleBoolGroup(
     stampResult(result, op);
     g.userData.svg3dxBoolHasResult = true;
     g.add(result);
-  } else {
+  } else if (markFallback) {
     g.userData.svg3dxBoolFallback = true;
   }
   for (let i = 0; i < operands.length; i++) {

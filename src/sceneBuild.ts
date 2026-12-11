@@ -3,8 +3,8 @@ import type { GeometryInstruction } from "./types.js";
 
 /**
  * Host extension points for scene construction.
- * The viewer does not interpret evaluation policy fields (e.g. `inactive`);
- * hosts that need special handling opt in via these hooks.
+ * Inactive condition branches (`group.inactive`) are hidden by default in
+ * `buildThreeObject`; hosts can stamp extra metadata via `afterObjectBuilt`.
  */
 export type SceneBuildHooks = {
   /** Return false to omit an instruction from the scene. Default: accept all. */

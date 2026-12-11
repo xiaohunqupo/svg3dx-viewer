@@ -1,54 +1,27 @@
 import * as THREE from "three";
 import type { Value } from "./types.js";
-import { parseSection2D } from "./section.js";
+import { parseSectionShapes2D } from "./section.js";
 import { pathToPoints } from "./curves.js";
+import { ensurePlanarUvs, triangulatePolygon3D } from "./triangulate.js";
+import { flattenNumbers, pointsFromValue } from "./valuePoints.js";
 
-/** Flat number list → Vector3[] (ignores trailing incomplete triples). */
-export function pointsFromValue(v: Value | undefined): THREE.Vector3[] {
-  const flat = flattenNumbers(v);
-  const out: THREE.Vector3[] = [];
-  for (let i = 0; i + 2 < flat.length; i += 3) {
-    out.push(new THREE.Vector3(flat[i]!, flat[i + 1]!, flat[i + 2]!));
-  }
-  return out;
-}
-
-function flattenNumbers(v: Value | undefined): number[] {
-  if (v == null) return [];
-  if (typeof v === "number") return [v];
-  // Plain arrays, or TypedArray from serde-wasm-bindgen Vec<f64>
-  if (Array.isArray(v) || ArrayBuffer.isView(v)) {
-    const arr = v as ArrayLike<unknown>;
-    const out: number[] = [];
-    for (let i = 0; i < arr.length; i++) {
-      const x = arr[i];
-      if (typeof x === "number") out.push(x);
-      else if (Array.isArray(x) || ArrayBuffer.isView(x)) {
-        const inner = x as ArrayLike<unknown>;
-        for (let j = 0; j < inner.length; j++) {
-          const y = inner[j];
-          if (typeof y === "number") out.push(y);
-        }
-      }
-    }
-    return out;
-  }
-  if (typeof v === "object" && v !== null && "points" in v) {
-    return flattenNumbers((v as { points?: Value }).points);
-  }
-  return [];
-}
+export { pointsFromValue } from "./valuePoints.js";
 
 export type Profile2D = {
   /** Closed ring in section (u,v); first point is NOT repeated. */
   ring: THREE.Vector2[];
 };
 
-/** Extract a 2D section ring from a core `section` map. */
+/** All closed 2D section rings from a core `section` map. */
+export function parseProfiles(section: Value | undefined): Profile2D[] {
+  return parseSectionShapes2D(section)
+    .filter((sec) => sec.ring.length >= 3 && sec.closed !== false)
+    .map((sec) => ({ ring: sec.ring }));
+}
+
+/** First closed 2D section ring from a core `section` map. */
 export function parseProfile(section: Value | undefined): Profile2D | null {
-  const sec = parseSection2D(section);
-  if (!sec || sec.ring.length < 3) return null;
-  return { ring: sec.ring };
+  return parseProfiles(section)[0] ?? null;
 }
 
 function asMap(v: Value | undefined): Record<string, Value> | null {
@@ -1004,10 +977,95 @@ export function buildSweepGeometry(
   innerCornerRadiusRaw?: Value | undefined,
   miterLimitRaw?: Value | undefined
 ): THREE.BufferGeometry | null {
-  const profile = parseProfile(sectionVal);
+  const profiles = parseProfiles(sectionVal);
   const rawPts = pathToPoints(pathVal);
-  if (!profile || rawPts.length < 2) return null;
+  if (profiles.length === 0 || rawPts.length < 2) return null;
 
+  let merged: THREE.BufferGeometry | null = null;
+  for (const profile of profiles) {
+    const part = buildSweepGeometryOne(
+      sectionVal,
+      profile,
+      rawPts,
+      refDirVal,
+      solidRaw,
+      outerCornerRaw,
+      innerCornerRaw,
+      outerCornerRadiusRaw,
+      innerCornerRadiusRaw,
+      miterLimitRaw
+    );
+    if (!part) continue;
+    if (!merged) merged = part;
+    else {
+      merged = mergeSweepGeoms(merged, part);
+    }
+  }
+  return merged;
+}
+
+function mergeSweepGeoms(
+  a: THREE.BufferGeometry,
+  b: THREE.BufferGeometry
+): THREE.BufferGeometry {
+  ensurePlanarUvs(a);
+  ensurePlanarUvs(b);
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const uvs: number[] = [];
+  const append = (g: THREE.BufferGeometry) => {
+    const p = g.getAttribute("position");
+    const n = g.getAttribute("normal");
+    const uv = g.getAttribute("uv");
+    const idx = g.getIndex();
+    const push = (vi: number) => {
+      pos.push(p.getX(vi), p.getY(vi), p.getZ(vi));
+      nrm.push(n.getX(vi), n.getY(vi), n.getZ(vi));
+      if (uv) uvs.push(uv.getX(vi), uv.getY(vi));
+      else uvs.push(0, 0);
+    };
+    if (idx) for (let i = 0; i < idx.count; i++) push(idx.getX(i));
+    else for (let i = 0; i < p.count; i++) push(i);
+    g.dispose();
+  };
+  append(a);
+  append(b);
+  const out = new THREE.BufferGeometry();
+  out.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  out.setAttribute("normal", new THREE.Float32BufferAttribute(nrm, 3));
+  const uvAttr = new THREE.Float32BufferAttribute(uvs, 2);
+  out.setAttribute("uv", uvAttr);
+  out.setAttribute("uv2", uvAttr.clone());
+  return out;
+}
+
+function appendTriangulatedCap(
+  ring: THREE.Vector3[],
+  normal: THREE.Vector3,
+  positions: number[],
+  normals: number[],
+  indices: number[],
+  flip = false
+): void {
+  const tris = triangulatePolygon3D(ring, normal);
+  for (const tri of tris) {
+    const [a, b, c] = flip ? [tri[0]!, tri[2]!, tri[1]!] : tri;
+    appendFlatTri(a!, b!, c!, positions, normals, indices);
+  }
+}
+
+function buildSweepGeometryOne(
+  sectionVal: Value | undefined,
+  profile: Profile2D,
+  rawPts: THREE.Vector3[],
+  refDirVal: Value | undefined,
+  solidRaw: Value | undefined,
+  outerCornerRaw?: Value | undefined,
+  innerCornerRaw?: Value | undefined,
+  outerCornerRadiusRaw?: Value | undefined,
+  innerCornerRadiusRaw?: Value | undefined,
+  miterLimitRaw?: Value | undefined
+): THREE.BufferGeometry | null {
   const solid = solidRaw === false || solidRaw === "false" ? false : true;
   const sides = resolveCornerSides(
     outerCornerRaw,
@@ -1063,7 +1121,6 @@ export function buildSweepGeometry(
   if (frames.length < 2) return null;
 
   const ring = profile.ring;
-  const m = ring.length;
   const slots = buildSlots(
     frames,
     ring,
@@ -1081,31 +1138,10 @@ export function buildSweepGeometry(
 
   if (solid) {
     const s0 = slots[0]!;
-    const o0 = s0.frame.origin.clone();
-    for (let j = 0; j < m; j++) {
-      const j1 = (j + 1) % m;
-      appendFlatTri(
-        o0,
-        s0.pos[j1]!,
-        s0.pos[j]!,
-        positions,
-        normals,
-        indices
-      );
-    }
+    const n0 = s0.frame.t.clone().negate();
+    appendTriangulatedCap(s0.pos, n0, positions, normals, indices);
     const sN = slots[slots.length - 1]!;
-    const oN = sN.frame.origin.clone();
-    for (let j = 0; j < m; j++) {
-      const j1 = (j + 1) % m;
-      appendFlatTri(
-        oN,
-        sN.pos[j]!,
-        sN.pos[j1]!,
-        positions,
-        normals,
-        indices
-      );
-    }
+    appendTriangulatedCap(sN.pos, sN.frame.t, positions, normals, indices);
   }
 
   if (positions.length === 0) return null;
@@ -1114,6 +1150,7 @@ export function buildSweepGeometry(
   geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   geom.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
   geom.setIndex(indices);
+  ensurePlanarUvs(geom);
   return geom;
 }
 
@@ -1252,31 +1289,21 @@ export function buildPipeGeometry(
     }
   } else {
     const s0 = outerSlots[0]!;
-    const o0 = s0.frame.origin.clone();
-    for (let j = 0; j < m; j++) {
-      const j1 = (j + 1) % m;
-      appendFlatTri(
-        o0,
-        s0.pos[j1]!,
-        s0.pos[j]!,
-        positions,
-        normals,
-        indices
-      );
-    }
+    appendTriangulatedCap(
+      s0.pos,
+      s0.frame.t.clone().negate(),
+      positions,
+      normals,
+      indices
+    );
     const sN = outerSlots[outerSlots.length - 1]!;
-    const oN = sN.frame.origin.clone();
-    for (let j = 0; j < m; j++) {
-      const j1 = (j + 1) % m;
-      appendFlatTri(
-        oN,
-        sN.pos[j]!,
-        sN.pos[j1]!,
-        positions,
-        normals,
-        indices
-      );
-    }
+    appendTriangulatedCap(
+      sN.pos,
+      sN.frame.t,
+      positions,
+      normals,
+      indices
+    );
   }
 
   if (positions.length === 0) return null;
@@ -1284,5 +1311,6 @@ export function buildPipeGeometry(
   geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   geom.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
   geom.setIndex(indices);
+  ensurePlanarUvs(geom);
   return geom;
 }

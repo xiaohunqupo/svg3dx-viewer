@@ -250,12 +250,28 @@ function appendClosingEdgeGroup(edgeGroups: number[]): void {
 }
 
 /**
- * SVG path → polyline. Supports M/L/H/V/Z plus C/S/Q/T/A (and relative forms).
- * Curves are sampled into line segments for extrude / revolve / loft / sweep.
+ * SVG path → one polyline (first subpath). Prefer `parseSvgPathSubpaths2D`
+ * when holes / multiple islands matter.
  */
 export function parseSvgPath2D(d: string): ParsedPolyline2D {
-  const points: THREE.Vector2[] = [];
-  const edgeGroups: number[] = [];
+  return (
+    parseSvgPathSubpaths2D(d)[0] ?? {
+      points: [],
+      closed: false,
+      edgeGroups: [],
+    }
+  );
+}
+
+/**
+ * SVG path → one polyline per subpath (split on `M` / `m`).
+ * Supports M/L/H/V/Z plus C/S/Q/T/A (and relative forms).
+ * Curves are sampled into line segments for extrude / revolve / loft / sweep.
+ */
+export function parseSvgPathSubpaths2D(d: string): ParsedPolyline2D[] {
+  const subpaths: ParsedPolyline2D[] = [];
+  let points: THREE.Vector2[] = [];
+  let edgeGroups: number[] = [];
   let closed = false;
   let cx = 0;
   let cy = 0;
@@ -270,6 +286,7 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
   let cubicRun = 0;
   let quadRun = 0;
   let arcRun = 0;
+  let invalid = false;
 
   const tokens =
     d.match(
@@ -283,8 +300,38 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
     return t != null ? Number(t) : 0;
   };
 
+  const finishSubpath = () => {
+    if (invalid) {
+      points = [];
+      edgeGroups = [];
+      closed = false;
+      invalid = false;
+      return;
+    }
+    if (
+      points.length >= 2 &&
+      points[0]!.distanceToSquared(points[points.length - 1]!) < 1e-12
+    ) {
+      points.pop();
+      if (edgeGroups.length > points.length - 1) edgeGroups.pop();
+      closed = true;
+    }
+    if (closed && points.length >= 2 && edgeGroups.length === points.length - 1) {
+      appendClosingEdgeGroup(edgeGroups);
+    }
+    if (points.length >= 2) {
+      subpaths.push({
+        points: points.slice(),
+        closed,
+        edgeGroups: edgeGroups.slice(),
+      });
+    }
+    points = [];
+    edgeGroups = [];
+    closed = false;
+  };
+
   /** `group`: 0 = hard line edge; >0 = curve-run id for this new edge. */
-  let invalid = false;
   const push = (x: number, y: number, group: number) => {
     // Mis-expanded path `d` (e.g. bare `var(--H) - var(--D1)/2` without calc)
     // can yield NaN from arc math; refuse the whole path so solids skip the tag.
@@ -315,8 +362,8 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
         const y = readNum();
         const nx = rel ? cx + x : x;
         const ny = rel ? cy + y : y;
-        // Moveto: first point of a subpath (no edge). Mid-path M still inserts a
-        // hard jump edge so the polyline stays a single chain for solids.
+        // New subpath — flush the previous one (do not hard-jump into one ring).
+        if (points.length > 0) finishSubpath();
         push(nx, ny, 0);
         startX = nx;
         startY = ny;
@@ -480,6 +527,7 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
         lastWasCubic = false;
         lastWasQuad = false;
         lastWasArc = false;
+        finishSubpath();
         break;
       }
       default:
@@ -488,29 +536,31 @@ export function parseSvgPath2D(d: string): ParsedPolyline2D {
     }
   }
 
-  if (
-    points.length >= 2 &&
-    points[0]!.distanceToSquared(points[points.length - 1]!) < 1e-12
-  ) {
-    points.pop();
-    if (edgeGroups.length > points.length - 1) edgeGroups.pop();
-    closed = true;
-  }
-  if (invalid) {
-    return { points: [], closed: false, edgeGroups: [] };
-  }
-  if (closed && points.length >= 2 && edgeGroups.length === points.length - 1) {
-    appendClosingEdgeGroup(edgeGroups);
-  }
-  return { points, closed, edgeGroups };
+  finishSubpath();
+  return subpaths;
 }
 
-function shapeToPolyline2D(
+function shapeToPolylines2D(
   shape: Record<string, Value>,
   circleSegs: number
-): ParsedPolyline2D | null {
+): ParsedPolyline2D[] {
   const tag = typeof shape.tag === "string" ? shape.tag : "";
 
+  if (tag === "path") {
+    const d = typeof shape.d === "string" ? shape.d : "";
+    if (!d) return [];
+    return parseSvgPathSubpaths2D(d).filter((p) => p.points.length >= 2);
+  }
+
+  const one = shapeToPolyline2DLegacy(shape, circleSegs, tag);
+  return one ? [one] : [];
+}
+
+function shapeToPolyline2DLegacy(
+  shape: Record<string, Value>,
+  circleSegs: number,
+  tag: string
+): ParsedPolyline2D | null {
   if (tag === "path") {
     const d = typeof shape.d === "string" ? shape.d : "";
     if (!d) return null;
@@ -637,15 +687,16 @@ export function parseSectionShapes2D(
   for (const raw of shapes) {
     const shape = asMap(raw as Value);
     if (!shape) continue;
-    const poly = shapeToPolyline2D(shape, circleSegs);
-    if (!poly || poly.points.length < 2) continue;
     const tag = typeof shape.tag === "string" ? shape.tag : "";
-    out.push({
-      ring: poly.points,
-      closed: poly.closed,
-      tag,
-      edgeGroups: poly.edgeGroups.slice(),
-    });
+    for (const poly of shapeToPolylines2D(shape, circleSegs)) {
+      if (poly.points.length < 2) continue;
+      out.push({
+        ring: poly.points,
+        closed: poly.closed,
+        tag,
+        edgeGroups: poly.edgeGroups.slice(),
+      });
+    }
   }
   return out;
 }

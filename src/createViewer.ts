@@ -20,7 +20,6 @@ import { OutlinePass } from "three/addons/postprocessing/OutlinePass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { BokehPass } from "three/addons/postprocessing/BokehPass.js";
-import { FXAAShader } from "three/addons/shaders/FXAAShader.js";
 import { ViewHelper } from "./vendor/ViewHelper.js";
 import {
   applyWorldUp,
@@ -60,6 +59,7 @@ import {
   externalOverridesFromDisplay,
   listParams,
   pruneOverridesToSeed,
+  seedParamsFromDeclared,
 } from "./params.js";
 import {
   OUTLINE_OVERLAY_FS_ALPHA,
@@ -78,6 +78,7 @@ import { PlaneHelper } from "./PlaneHelper.js";
 import { AnimationRuntime } from "./animation/runtime.js";
 import type { AnimationDesc } from "./animation/types.js";
 import {
+  clearGltfCache,
   hydrateGltfPlaceholders,
   type GltfAssetUrlMap,
 } from "./gltf.js";
@@ -86,6 +87,7 @@ import {
   rebindAppearanceMaps,
 } from "./materials.js";
 import { recomputeBoolFallbacks } from "./bool.js";
+import { withTextureLookup } from "./textures.js";
 
 export type LoadPhase =
   | "parsing"
@@ -337,8 +339,12 @@ export class EmbedViewer {
   private readonly animation = new AnimationRuntime();
   /** Last sampled param overrides from the animation clock. */
   private animParamOverrides: ParamMap = {};
+  /** Group-scoped `--*` samples from `<g>` animations. */
+  private animScopedOverrides: Record<string, ParamMap> = {};
   /** Coalesce animation-driven reloads to one in-flight request. */
   private animReloadQueued = false;
+  /** Another sample changed while a reload was in flight — run once more. */
+  private animReloadPending = false;
   /** Re-fit once the canvas has a real size (initial layout often 0×0 / tiny). */
   private pendingFit = false;
   /**
@@ -401,7 +407,6 @@ export class EmbedViewer {
   /** Official outline postprocessing (webgl_postprocessing_outline). */
   private composer: EffectComposer;
   private outlinePass: OutlinePass;
-  private fxaaPass: ShaderPass;
   private bokehPass: BokehPass;
   private filmGrainPass: ShaderPass;
   private axesHelper: THREE.AxesHelper | null = null;
@@ -638,9 +643,6 @@ export class EmbedViewer {
     this.filmGrainPass.enabled = false;
     this.composer.addPass(this.filmGrainPass);
     this.composer.addPass(new OutputPass());
-    this.fxaaPass = new ShaderPass(FXAAShader);
-    this.composer.addPass(this.fxaaPass);
-    this.fxaaPass.enabled = false;
 
     this.viewHelperClickEnabled = options.viewHelperClick !== false;
     if (this.viewHelperClickEnabled) {
@@ -777,7 +779,10 @@ export class EmbedViewer {
     };
 
     this.paramPanel = options.paramsEl
-      ? new ParamPanel(options.paramsEl, { onChange: onParamPanelEdited })
+      ? new ParamPanel(options.paramsEl, {
+          onChange: onParamPanelEdited,
+          locale: this.locale,
+        })
       : null;
 
     const wantSettingsBar = options.settingsBar !== false;
@@ -978,9 +983,19 @@ export class EmbedViewer {
     if (!this.animation.hasAnimations) return;
     this.animation.setDocTime(timeSecs);
     const frame = this.animation.sampleAtDocTime();
+    const prev = this.animParamOverrides;
+    const prevScoped = this.animScopedOverrides;
     this.animParamOverrides = frame.paramOverrides;
+    this.animScopedOverrides = frame.scopedOverrides;
     this.syncLiveParamDisplay();
-    if (frame.paramsChanged) this.queueAnimReload();
+    // Same gating as applyAnimationFrame — avoid WASM reload storms on scrub.
+    if (
+      frame.paramsChanged &&
+      (this.shouldReloadForAnimParams(prev, frame.paramOverrides) ||
+        JSON.stringify(prevScoped) !== JSON.stringify(frame.scopedOverrides))
+    ) {
+      this.queueAnimReload();
+    }
     this.invalidate();
   }
 
@@ -1104,11 +1119,16 @@ export class EmbedViewer {
     if (!frame) return;
     if (frame.paramsChanged) {
       const prev = this.animParamOverrides;
+      const prevScoped = this.animScopedOverrides;
       this.animParamOverrides = frame.paramOverrides;
+      this.animScopedOverrides = frame.scopedOverrides;
       this.syncLiveParamDisplay();
       // Pinned keys already win in eval — skip reload when nothing unpinned moved.
       // Removed/cleared unpinned samples (t < begin, fill=remove) must re-eval.
-      if (this.shouldReloadForAnimParams(prev, frame.paramOverrides)) {
+      if (
+        this.shouldReloadForAnimParams(prev, frame.paramOverrides) ||
+        JSON.stringify(prevScoped) !== JSON.stringify(frame.scopedOverrides)
+      ) {
         this.queueAnimReload();
       }
     }
@@ -1131,13 +1151,21 @@ export class EmbedViewer {
   }
 
   private queueAnimReload(): void {
-    if (this.animReloadQueued || !this.svgText || this.plainSvg) return;
+    if (!this.svgText || this.plainSvg) return;
+    if (this.animReloadQueued) {
+      this.animReloadPending = true;
+      return;
+    }
     this.animReloadQueued = true;
     void this.revalidateSession({
       fitCamera: false,
       kind: "params",
     }).finally(() => {
       this.animReloadQueued = false;
+      if (this.animReloadPending) {
+        this.animReloadPending = false;
+        this.queueAnimReload();
+      }
     });
   }
 
@@ -1231,6 +1259,7 @@ export class EmbedViewer {
     // Fresh document: drop prior external pins (DOM seeds are not external).
     this.params = {};
     this.animParamOverrides = {};
+    this.animScopedOverrides = {};
     this.animation.clear();
     return this.reload({ fitCamera: options.fitCamera !== false });
   }
@@ -1239,7 +1268,11 @@ export class EmbedViewer {
    * Base URL for relative `s3dx:gltf` href resolution (SVG document base).
    */
   setDocumentBaseUrl(url: string | undefined): void {
+    if (this.documentBaseUrl === url) return;
     this.documentBaseUrl = url;
+    // Relative glTF/texture hrefs resolve against this base — same as sidecar.
+    clearGltfCache();
+    this.syncDocumentAssetContext({ rebindGltf: true });
   }
 
   getDocumentBaseUrl(): string | undefined {
@@ -1249,6 +1282,9 @@ export class EmbedViewer {
   /** Local sidecar map for relative glTF hrefs (blob: URLs etc.). */
   setDocumentAssetUrls(urls: Record<string, string> | undefined): void {
     this.documentAssetUrls = urls ? { ...urls } : undefined;
+    // Blob / sidecar maps often rewrite the same relative href → new URL.
+    clearGltfCache();
+    this.syncDocumentAssetContext({ rebindGltf: true });
   }
 
   getDocumentAssetUrls(): Record<string, string> | undefined {
@@ -1418,8 +1454,56 @@ export class EmbedViewer {
     return [...this.extraDefs];
   }
 
+  /**
+   * Keep skipped if/if-not branches as `inactive` groups (Studio ghost reveal).
+   * Reloads when document text is already loaded unless `reload: false`.
+   */
+  async setRetainInactive(
+    retain: boolean,
+    options: { fitCamera?: boolean; reload?: boolean } = {}
+  ): Promise<EvaluationResult | null> {
+    const next = retain === true;
+    if (next === this.retainInactive && this.lastResult && options.reload !== false) {
+      return this.lastResult;
+    }
+    this.retainInactive = next;
+    if (options.reload === false || !this.svgText) {
+      return this.lastResult;
+    }
+    return this.revalidateSession({
+      fitCamera: options.fitCamera === true,
+      kind: "retainInactive",
+    });
+  }
+
+  getRetainInactive(): boolean {
+    return this.retainInactive;
+  }
+
   setMode(mode: string | undefined): void {
+    if (this.mode === mode) return;
     this.mode = mode;
+    // Display mode is baked into meshes at bind time — rebuild without re-parse.
+    if (!this.lastResult || this.plainSvg) {
+      this.invalidate();
+      return;
+    }
+    const gen = this.reloadGeneration;
+    const result = this.lastResult;
+    const bind = this.fromResultQueue.then(async () => {
+      if (gen !== this.reloadGeneration) return;
+      await this.viewer.fromResult(
+        result,
+        this.mode,
+        this.svgText,
+        this.documentBaseUrl,
+        this.documentAssetUrls
+      );
+    });
+    this.fromResultQueue = bind.catch(() => {});
+    void bind.then(() => {
+      if (gen === this.reloadGeneration) this.invalidate();
+    });
   }
 
   /** Update Three.js scene clear / backdrop color (hex number or CSS color string). */
@@ -1428,6 +1512,47 @@ export class EmbedViewer {
     this.scene.background = bg;
     this.viewHelper.adaptToBackground(bg);
     this.invalidate();
+  }
+
+  /**
+   * Push document base / sidecar map into TextureRuntime. Optionally rebuild
+   * the scene so glTF placeholders pick up new blob URLs.
+   */
+  private syncDocumentAssetContext(options: { rebindGltf: boolean }): void {
+    this.viewer.textures.setDocumentContext({
+      documentBaseUrl: this.documentBaseUrl,
+      assetUrls: this.documentAssetUrls,
+    });
+    this.viewer.textures.invalidateExternalMaps();
+    if (!this.lastResult || this.plainSvg) {
+      this.invalidate();
+      return;
+    }
+    if (options.rebindGltf && this.svgText) {
+      const gen = this.reloadGeneration;
+      const result = this.lastResult;
+      const bind = this.fromResultQueue.then(async () => {
+        if (gen !== this.reloadGeneration) return;
+        await this.viewer.fromResult(
+          result,
+          this.mode,
+          this.svgText,
+          this.documentBaseUrl,
+          this.documentAssetUrls
+        );
+      });
+      this.fromResultQueue = bind.catch(() => {});
+      void bind.then(() => {
+        if (gen === this.reloadGeneration) this.invalidate();
+      });
+      return;
+    }
+    const gen = this.reloadGeneration;
+    void this.viewer.textures.ensureAll().then(() => {
+      if (gen !== this.reloadGeneration) return;
+      rebindAppearanceMaps(this.viewer.root, this.viewer.textures);
+      this.invalidate();
+    });
   }
 
   /**
@@ -1541,6 +1666,7 @@ export class EmbedViewer {
     this.paramsBar?.setLocale(locale);
     this.settingsBar?.setLocale(locale);
     this.walkHints?.setLocale(locale);
+    this.paramPanel?.setLocale(locale);
   }
 
   private applyUiState(state: ViewerUiState): void {
@@ -1655,7 +1781,6 @@ export class EmbedViewer {
     const pr = this.renderer.getPixelRatio();
     this.composer.setPixelRatio(pr);
     this.composer.setSize(w, h);
-    this.fxaaPass.enabled = false;
   }
 
   /**
@@ -1730,6 +1855,13 @@ export class EmbedViewer {
           this.mode
         );
         if (applied) {
+          // Host may have changed base/sidecar after the last full bind.
+          this.viewer.textures.setDocumentContext({
+            documentBaseUrl: this.documentBaseUrl,
+            assetUrls: this.documentAssetUrls,
+          });
+          // Match finishProgressiveBind: wait for image maps before rebind.
+          await this.viewer.textures.ensureAll();
           const library = materialLibraryFromResult(result.materials);
           await hydrateGltfPlaceholders(
             this.viewer.root,
@@ -1738,11 +1870,20 @@ export class EmbedViewer {
             this.documentAssetUrls as GltfAssetUrlMap | undefined,
             { afterInstance: this.viewer.buildHooks.afterGltfHydrated }
           );
-          recomputeBoolFallbacks(
-            this.viewer.root,
-            this.mode ?? result.models.find((m) => m.active)?.mode ?? "solid",
-            library
-          );
+          // Match fromResult: CSG after glTF hydrate must see TextureRuntime
+          // maps, then rebind (deferred bool materials were built without lookup).
+          withTextureLookup(this.viewer.textures, () => {
+            recomputeBoolFallbacks(
+              this.viewer.root,
+              this.mode ??
+                result.models.find((m) => m.active)?.mode ??
+                "solid",
+              library
+            );
+          });
+          rebindAppearanceMaps(this.viewer.root, this.viewer.textures);
+          // Incremental 3D path skips fromResult — keep paper SVG overlay current.
+          this.viewer.refreshSvg2d(this.svgText);
         }
       }
       if (!applied) {
@@ -1781,11 +1922,15 @@ export class EmbedViewer {
       this.setLoadProgress(null);
       return this.lastResult ?? result;
     }
+    this.refreshSeedFromSession();
     this.syncAnimationsAfterBind(result, !soft);
     this.syncWorldHelpersSize();
     this.syncKernelHost();
     if (!soft) {
       this.syncChromeForDocument(result);
+    } else if (!this.plainSvg) {
+      // Soft edit: seed whitelist may have changed — refresh param rows.
+      this.syncParamsUi(result);
     }
     if (options.fitCamera !== false) {
       this.autoFit = true;
@@ -1862,6 +2007,9 @@ export class EmbedViewer {
     if (showProgress) this.setLoadProgress("indeterminate", "evaluating");
     try {
       const kind = options.kind ?? "params";
+      // Keep scoped overrides current for every re-eval path (model / extras /
+      // retainInactive also re-evaluate with the session's stored maps).
+      this.session.replaceScopedParams(this.animScopedOverrides);
       let update: UpdateResult;
       if (kind === "model") {
         update = this.session.setModel(this.model);
@@ -1900,6 +2048,8 @@ export class EmbedViewer {
     const gen = ++this.reloadGeneration;
     const showProgress = options.showProgress !== false;
     const soft = options.soft === true;
+    // Document text / asset map may change; do not reuse prior glTF clones.
+    clearGltfCache();
     this.plainSvg = !isSvg3dxDocument(this.svgText);
     this.applyDisplayLayout();
 
@@ -1998,18 +2148,52 @@ export class EmbedViewer {
 
         if (gen !== this.reloadGeneration || !this.session) return;
         if (showProgress) this.setLoadProgress(0.75, "building");
-        const update = this.session.finishProgressive();
+        let update = this.session.finishProgressive();
+        // Progressive batches evaluated with an empty scoped map. When
+        // group-scoped animation samples are active, re-eval and full-rebuild
+        // so visible `use:` meshes pick up the overrides (finishProgressiveBind
+        // alone only refreshes hidden defs-world from groupsById).
+        const hasScoped = Object.keys(this.animScopedOverrides).length > 0;
+        if (hasScoped) {
+          const withScoped = this.session.setScopedParams(
+            this.animScopedOverrides
+          );
+          if (withScoped) {
+            update = withScoped;
+          } else {
+            // Older WASM: store overrides then evaluate when available.
+            this.session.replaceScopedParams(this.animScopedOverrides);
+            const reeval = this.session.evaluate();
+            if (reeval) {
+              update = reeval;
+            } else {
+              console.warn(
+                "[svg3dx-viewer] group-scoped animation needs WASM setScopedParams/evaluate; overrides ignored"
+              );
+            }
+          }
+        }
         this.lastResult = update.result;
         if (update.result.warnings.length) {
           this.onWarnings?.(update.result.warnings);
         }
-        await this.viewer.finishProgressiveBind(
-          update.result,
-          this.svgText,
-          this.documentBaseUrl,
-          this.documentAssetUrls,
-          this.mode
-        );
+        if (hasScoped) {
+          await this.viewer.fromResult(
+            update.result,
+            this.mode,
+            this.svgText,
+            this.documentBaseUrl,
+            this.documentAssetUrls
+          );
+        } else {
+          await this.viewer.finishProgressiveBind(
+            update.result,
+            this.svgText,
+            this.documentBaseUrl,
+            this.documentAssetUrls,
+            this.mode
+          );
+        }
         if (wantFit) {
           this.trackProgressiveCamera({
             force: true,
@@ -2043,9 +2227,13 @@ export class EmbedViewer {
     resetClock: boolean
   ): void {
     const descs = (result.animations ?? []) as AnimationDesc[];
+    // Soft binds already evaluated with these overrides — compare after sample.
+    const prevOverrides = this.animParamOverrides;
+    const prevScoped = this.animScopedOverrides;
     if (resetClock) {
       this.animation.reset(descs);
       this.animParamOverrides = {};
+      this.animScopedOverrides = {};
       if (this.animation.hasAnimations) {
         this.setContinuousRender(true);
       }
@@ -2063,8 +2251,39 @@ export class EmbedViewer {
     if (this.animation.hasAnimations) {
       const frame = this.animation.sampleAtDocTime();
       this.animParamOverrides = frame.paramOverrides;
+      this.animScopedOverrides = frame.scopedOverrides;
       this.syncLiveParamDisplay();
+      if (resetClock) {
+        // Fresh load: scene was built from DOM defaults — re-eval when any
+        // param/scoped sample is active at t=0.
+        if (
+          frame.paramsChanged &&
+          (Object.keys(frame.paramOverrides).length > 0 ||
+            Object.keys(frame.scopedOverrides).length > 0)
+        ) {
+          this.queueAnimReload();
+        }
+      } else if (
+        // Soft: session already used prevOverrides; only reload if samples moved.
+        this.shouldReloadForAnimParams(prevOverrides, frame.paramOverrides) ||
+        JSON.stringify(prevScoped) !== JSON.stringify(frame.scopedOverrides)
+      ) {
+        this.queueAnimReload();
+      }
     }
+  }
+
+  /**
+   * Prefer WASM `declaredParams()` (matches core whitelist) over the regex
+   * seed collected at load time. Keeps ParamsBar / pruneOverrides aligned.
+   */
+  private refreshSeedFromSession(): void {
+    if (!this.session || this.plainSvg || !this.svgText) return;
+    const declared = this.session.declaredParams();
+    if (!declared.length) return;
+    const seeded = seedParamsFromDeclared(declared, this.svgText);
+    this.seedParams = seeded;
+    this.params = pruneOverridesToSeed(this.params, this.seedParams);
   }
 
   /** Root-scope `s3dx:animate` attribute names (bare, no `--`). */
@@ -2247,10 +2466,6 @@ export class EmbedViewer {
     this.renderer.setSize(w, h, false);
     this.composer.setPixelRatio(pr);
     this.composer.setSize(w, h);
-    this.fxaaPass.material.uniforms["resolution"].value.set(
-      1 / (w * pr),
-      1 / (h * pr)
-    );
     const shouldRefit =
       (this.pendingFit && w >= 32 && h >= 32) ||
       (this.autoFit && w >= 32 && h >= 32 && aspectDelta > 0.08);
@@ -2510,6 +2725,7 @@ export class EmbedViewer {
     this.walkHints = null;
     this.animation.clear();
     this.animParamOverrides = {};
+    this.animScopedOverrides = {};
     this.setContinuousRender(false);
     cancelAnimationFrame(this.raf);
     if (this.resizeRaf) {

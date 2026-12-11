@@ -38,12 +38,14 @@ export class ModelBar {
       "align-self:flex-start",
     ].join(";");
 
+    const selectId = `svg3dx-model-select-${Math.random().toString(36).slice(2, 9)}`;
+
     this.labelEl = document.createElement("label");
     this.labelEl.style.cssText = "font-weight:600;white-space:nowrap;";
-    this.labelEl.htmlFor = "svg3dx-model-select";
+    this.labelEl.htmlFor = selectId;
 
     this.select = document.createElement("select");
-    this.select.id = "svg3dx-model-select";
+    this.select.id = selectId;
     this.select.style.cssText = [
       "min-width:7rem",
       "max-width:14rem",

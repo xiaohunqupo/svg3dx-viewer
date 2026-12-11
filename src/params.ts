@@ -1,4 +1,4 @@
-import type { EvaluationResult, Value } from "./types.js";
+import type { EvaluationResult } from "./types.js";
 import type { ParamMap } from "./wasm.js";
 
 export interface ParamDesc {
@@ -95,29 +95,91 @@ function isDirectParamValue(raw: string): boolean {
   return true;
 }
 
+/** Strip CSS block comments so `}` inside them does not truncate `:root` bodies. */
+function stripCssComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, "");
+}
+
 /**
  * Read `:root` direct literals (external-param whitelist / UI seed).
+ * Later `:root` blocks override earlier ones (matches core `parse_style_block`).
  * These are DOM defaults — not host overrides. Spec §2.3: only
  * explicitly supplied external params outrank animation samples.
  */
 export function extractStyleParams(svgText: string): ParamMap {
   const out: ParamMap = {};
-  const rootBlock =
-    /:root\s*\{([^}]*)\}/gi;
+  const cleaned = stripCssComments(svgText);
+  const rootBlock = /:root\s*\{([^}]*)\}/gi;
   let block: RegExpExecArray | null;
-  while ((block = rootBlock.exec(svgText))) {
+  while ((block = rootBlock.exec(cleaned))) {
     const body = block[1] ?? "";
     const re = /--([A-Za-z_][\w-]*)\s*:\s*([^;]+)/g;
     let m: RegExpExecArray | null;
     while ((m = re.exec(body))) {
-      const name = m[1];
-      const raw = m[2].trim();
+      const name = m[1]!;
+      const raw = m[2]!.trim();
       if (!isDirectParamValue(raw)) continue;
-      if (name in out) continue;
+      // Later declarations win (same as core).
       out[name] = parseLiteral(raw);
     }
   }
   return out;
+}
+
+/** Mirrors wasm `ParamDesc` (serde: `default`, not `value`). */
+export type DeclaredParam = {
+  name: string;
+  external: boolean;
+  /** Core field name. */
+  default?: unknown;
+  /** Older / hand-rolled alias. */
+  value?: unknown;
+  sources?: string[];
+};
+
+function declaredLiteral(
+  raw: unknown
+): string | number | boolean | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (
+    typeof raw === "string" ||
+    typeof raw === "number" ||
+    typeof raw === "boolean"
+  ) {
+    return raw;
+  }
+  // Value::Vector → number[] after reviveMaps; keep space-separated (CSS / core).
+  if (Array.isArray(raw) || ArrayBuffer.isView(raw)) {
+    const arr = raw as ArrayLike<unknown>;
+    const nums: number[] = [];
+    for (let i = 0; i < arr.length; i++) {
+      const x = arr[i];
+      if (typeof x === "number" && Number.isFinite(x)) nums.push(x);
+    }
+    if (nums.length === 0) return undefined;
+    if (nums.length === 1) return nums[0];
+    return nums.join(" ");
+  }
+  return undefined;
+}
+
+/**
+ * Seed external params from a session's `declaredParams()` (preferred over
+ * regex when WASM is available). Falls back to `extractStyleParams`.
+ */
+export function seedParamsFromDeclared(
+  declared: DeclaredParam[],
+  fallbackSvg?: string
+): ParamMap {
+  const out: ParamMap = {};
+  for (const d of declared) {
+    if (!d.external) continue;
+    const lit = declaredLiteral(d.default ?? d.value);
+    if (lit === undefined) continue;
+    out[d.name] = lit;
+  }
+  if (Object.keys(out).length > 0 || !fallbackSvg) return out;
+  return extractStyleParams(fallbackSvg);
 }
 
 export function paramValuesEqual(
@@ -168,8 +230,3 @@ function parseLiteral(raw: string): string | number | boolean {
   return raw;
 }
 
-export function valueToInputString(v: string | number | boolean | Value): string {
-  if (typeof v === "boolean" || typeof v === "number") return String(v);
-  if (Array.isArray(v)) return v.join(" ");
-  return String(v);
-}

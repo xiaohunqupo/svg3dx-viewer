@@ -56,14 +56,29 @@ export type { GpuTier, GpuQualityProfile } from "./gpuQuality.js";
 export type { FitCameraOptions, FitPose, SceneBuildHooks } from "./scene.js";
 export type { ViewerLocale, ChromeStrings } from "./chromeLocale.js";
 
-export { initWasm, parseSvg, DocumentEvalSession } from "./wasm.js";
+export {
+  initWasm,
+  parseSvg,
+  DocumentEvalSession,
+  optimizeXml,
+  serializeXml,
+  openSvg3dxz,
+  openDocumentBytes,
+  createSvg3dxzPackage,
+} from "./wasm.js";
+export type {
+  OptimizeXmlResult,
+  OpenedSvg3dxPackage,
+} from "./wasm.js";
 export {
   extractStyleParams,
   externalOverridesFromDisplay,
   listParams,
   paramValuesEqual,
   pruneOverridesToSeed,
+  seedParamsFromDeclared,
 } from "./params.js";
+export type { DeclaredParam } from "./params.js";
 export { ParamPanel } from "./ParamPanel.js";
 export { ModelBar } from "./ModelBar.js";
 export { ParamsBar } from "./ParamsBar.js";
@@ -101,8 +116,8 @@ export type {
 } from "./animation/types.js";
 export {
   AnimationRuntime,
-  findObjectByGroupId,
   findObjectsByGroupId,
+  findObjectsByXmlId,
 } from "./animation/runtime.js";
 export {
   animationProgress,
@@ -119,9 +134,12 @@ export type { PlaneHelperOptions } from "./PlaneHelper.js";
 export {
   sectionFrame,
   parseSectionShapes2D,
+  parseSvgPath2D,
+  parseSvgPathSubpaths2D,
   REVOLVE_DEFAULT_SECTION_XF,
 } from "./section.js";
 export { pathToPoints } from "./curves.js";
+export { pointsFromValue, flattenNumbers } from "./valuePoints.js";
 export { buildSvg2dObjects, getDefaultSvg2dFont } from "./svg2d.js";
 export {
   isSvg3dxDocument,

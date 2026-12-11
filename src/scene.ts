@@ -407,6 +407,24 @@ export class Svg3dxViewer {
   }
 
   /**
+   * Replace the paper-plane svg2d overlay from document text.
+   * Used after incremental 3D updates so plain SVG markup stays in sync.
+   */
+  refreshSvg2d(svgText: string | undefined | null): void {
+    const doomed: THREE.Object3D[] = [];
+    for (const child of this.root.children) {
+      if (child.name === "svg2d") doomed.push(child);
+    }
+    for (const child of doomed) {
+      this.root.remove(child);
+      disposeObject(child);
+    }
+    if (!svgText) return;
+    const svg2d = buildSvg2dObjects(svgText);
+    if (svg2d) this.root.add(svg2d);
+  }
+
+  /**
    * Compute framing for current visible content (does not move the camera).
    */
   computeFitPose(
@@ -592,8 +610,9 @@ function disposeObject(obj: THREE.Object3D): void {
     if (mat) {
       const mats = Array.isArray(mat) ? mat : [mat];
       for (const item of mats) {
-        const map = (item as THREE.MeshBasicMaterial).map;
-        if (map) map.dispose();
+        // Document textures live in TextureRuntime's shared cache — never
+        // dispose maps here (incremental updates would free still-referenced
+        // DataTextures). Material.dispose() does not free textures.
         item.dispose();
       }
     }

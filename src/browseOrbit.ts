@@ -16,9 +16,12 @@ export const WHEEL_STEP_MAX = 60;
 const _viewDir = new THREE.Vector3();
 const _upZ = new THREE.Vector3(0, 0, 1);
 
-/** Normalize wheel delta to a signed step count (line vs pixel modes). */
+/** Normalize wheel delta to a signed step count (line / page / pixel modes). */
 export function browseWheelUnits(event: WheelEvent): number {
-  const raw = event.deltaMode === 1 ? event.deltaY : event.deltaY / 100;
+  let raw: number;
+  if (event.deltaMode === 1) raw = event.deltaY; // DOM_DELTA_LINE
+  else if (event.deltaMode === 2) raw = event.deltaY * 16; // DOM_DELTA_PAGE
+  else raw = event.deltaY / 100; // DOM_DELTA_PIXEL
   return Math.sign(-raw) * Math.min(Math.abs(raw), 3);
 }
 

@@ -37,8 +37,12 @@ export class AnimationRuntime {
 
   /** Refresh descriptors without resetting the clock (e.g. id / timing edits). */
   replaceDescs(descs: AnimationDesc[] | undefined | null): void {
-    this.descs = Array.isArray(descs) ? descs.slice() : [];
-    this.lastParamKey = "";
+    const next = Array.isArray(descs) ? descs.slice() : [];
+    const changed = JSON.stringify(this.descs) !== JSON.stringify(next);
+    this.descs = next;
+    // Only invalidate the sample key when descriptors actually change —
+    // soft revalidates often re-push the same animation list.
+    if (changed) this.lastParamKey = "";
     if (this.descs.length === 0) this.playing = false;
   }
 
@@ -71,10 +75,14 @@ export class AnimationRuntime {
     return this.docTime;
   }
 
-  /** Seek document time (seconds). Does not apply samples — call `applyFrame(0)`. */
+  /**
+   * Seek document time (seconds). Does not apply samples — call
+   * `sampleAtDocTime` / `applyFrame(0, { force: true })`.
+   * Keeps `lastParamKey` so scrubbing to an unchanged sample set does not
+   * spuriously report `paramsChanged`.
+   */
   setDocTime(timeSecs: number): void {
     this.docTime = Math.max(0, timeSecs);
-    this.lastParamKey = "";
   }
 
   /**
@@ -134,10 +142,11 @@ export class AnimationRuntime {
       if (desc.kind !== "transform") continue;
       const id = desc.parent_id;
       if (!id) continue;
-      // Bind every clone (model use + defs-world). Studio may hide one view
-      // while showing the other; a single shallowest match leaves the visible
-      // copy static when locationChain root is defs-only.
-      for (const object of findObjectsByGroupId(root, id)) {
+      // Bind by XML `id` on `object.name` only. Children inherit pick
+      // `groupId` from the parent `<g>` for Studio selection — matching that
+      // would premultiply the same animateTransform onto the group AND mesh.
+      // Still bind every clone (model use + defs-world) that carries the id.
+      for (const object of findObjectsByXmlId(root, id)) {
         object.updateMatrix();
         this.transformBindings.push({
           desc,
@@ -155,7 +164,11 @@ export class AnimationRuntime {
   applyFrame(
     deltaSecs: number,
     options: { force?: boolean } = {}
-  ): { paramOverrides: ParamMap; paramsChanged: boolean } | null {
+  ): {
+    paramOverrides: ParamMap;
+    scopedOverrides: Record<string, ParamMap>;
+    paramsChanged: boolean;
+  } | null {
     if (this.descs.length === 0) return null;
     if (!this.playing && !options.force) return null;
     if (this.playing) {
@@ -168,18 +181,28 @@ export class AnimationRuntime {
   /** Apply param + transform samples at `docTime` without advancing the clock. */
   sampleAtDocTime(): {
     paramOverrides: ParamMap;
+    /** Group-scoped `--*` samples: `parent_id` → bare name → value. */
+    scopedOverrides: Record<string, ParamMap>;
     paramsChanged: boolean;
   } {
     const paramOverrides: ParamMap = {};
+    const scopedOverrides: Record<string, ParamMap> = {};
     for (const desc of this.descs) {
-      if (desc.kind !== "param" || !desc.root_scope) continue;
+      if (desc.kind !== "param") continue;
       const v = sampleScalar(desc.timing, this.docTime);
       if (v == null) continue;
       const bare = desc.attribute_name.replace(/^--/, "");
-      paramOverrides[bare] = v;
+      if (desc.root_scope) {
+        paramOverrides[bare] = v;
+        continue;
+      }
+      const gid = desc.parent_id;
+      if (!gid) continue;
+      if (!scopedOverrides[gid]) scopedOverrides[gid] = {};
+      scopedOverrides[gid]![bare] = v;
     }
 
-    const key = JSON.stringify(paramOverrides);
+    const key = JSON.stringify({ r: paramOverrides, s: scopedOverrides });
     const paramsChanged = key !== this.lastParamKey;
     if (paramsChanged) this.lastParamKey = key;
 
@@ -203,8 +226,20 @@ export class AnimationRuntime {
       bind.object.matrixWorldNeedsUpdate = true;
     }
 
-    return { paramOverrides, paramsChanged };
+    return { paramOverrides, scopedOverrides, paramsChanged };
   }
+}
+
+/** Every object whose `name` equals the XML `id` (transform animation hosts). */
+export function findObjectsByXmlId(
+  root: THREE.Object3D,
+  xmlId: string
+): THREE.Object3D[] {
+  const out: THREE.Object3D[] = [];
+  root.traverse((obj) => {
+    if (obj.name === xmlId) out.push(obj);
+  });
+  return out;
 }
 
 /** Every object whose pick data groupId / nodeId / name matches. */
@@ -219,34 +254,6 @@ export function findObjectsByGroupId(
   return out;
 }
 
-/**
- * Prefer shallowest object whose pick data groupId / nodeId matches.
- * At equal depth, prefer a currently shown clone (model use vs defs-world).
- */
-export function findObjectByGroupId(
-  root: THREE.Object3D,
-  groupId: string
-): THREE.Object3D | null {
-  let best: THREE.Object3D | null = null;
-  let bestDepth = Infinity;
-  let bestShown = false;
-  root.traverse((obj) => {
-    if (!objectMatchesGroupId(obj, groupId)) return;
-    let depth = 0;
-    for (let p = obj.parent; p; p = p.parent) depth += 1;
-    const shown = isObjectShown(obj);
-    if (
-      depth < bestDepth ||
-      (depth === bestDepth && shown && !bestShown)
-    ) {
-      bestDepth = depth;
-      bestShown = shown;
-      best = obj;
-    }
-  });
-  return best;
-}
-
 function objectMatchesGroupId(obj: THREE.Object3D, groupId: string): boolean {
   const data = getPickData(obj);
   return (
@@ -254,12 +261,4 @@ function objectMatchesGroupId(obj: THREE.Object3D, groupId: string): boolean {
     data?.groupId === groupId ||
     data?.nodeId === groupId
   );
-}
-
-/** True when `obj` and every ancestor are visible. */
-function isObjectShown(obj: THREE.Object3D): boolean {
-  for (let p: THREE.Object3D | null = obj; p; p = p.parent) {
-    if (!p.visible) return false;
-  }
-  return true;
 }

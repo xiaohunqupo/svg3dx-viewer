@@ -1,9 +1,15 @@
 import { ensureChromeStyles, VIEWER_ROOT_CLASS } from "./chromeStyles.js";
+import {
+  chromeStrings,
+  detectViewerLocale,
+  type ViewerLocale,
+} from "./chromeLocale.js";
 import type { ParamDesc } from "./params.js";
 import type { ParamMap } from "./wasm.js";
 
 export interface ParamPanelOptions {
   onChange?: (params: ParamMap) => void;
+  locale?: ViewerLocale;
 }
 
 /** Lightweight parameter form for embed hosts. */
@@ -11,13 +17,24 @@ export class ParamPanel {
   readonly el: HTMLElement;
   private params: ParamMap = {};
   private onChange?: (params: ParamMap) => void;
+  private locale: ViewerLocale;
 
   constructor(container: HTMLElement, options: ParamPanelOptions = {}) {
     ensureChromeStyles();
+    this.locale = options.locale ?? detectViewerLocale();
     this.el = document.createElement("div");
     this.el.className = `${VIEWER_ROOT_CLASS} svg3dx-param-panel`;
     container.appendChild(this.el);
     this.onChange = options.onChange;
+  }
+
+  setLocale(locale: ViewerLocale): void {
+    this.locale = locale;
+    // Refresh empty-state copy if the panel is currently empty.
+    const empty = this.el.querySelector(".svg3dx-param-panel__empty");
+    if (empty) {
+      empty.textContent = chromeStrings(this.locale).noEditableParams;
+    }
   }
 
   setParams(params: ParamMap, descs?: ParamDesc[]): void {
@@ -36,7 +53,7 @@ export class ParamPanel {
     if (list.length === 0) {
       const empty = document.createElement("div");
       empty.className = "svg3dx-param-panel__empty";
-      empty.textContent = "No editable params";
+      empty.textContent = chromeStrings(this.locale).noEditableParams;
       this.el.appendChild(empty);
       return;
     }

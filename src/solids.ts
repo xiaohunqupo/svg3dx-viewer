@@ -2,20 +2,21 @@ import * as THREE from "three";
 import type { Value } from "./types.js";
 import { pathToPoints } from "./curves.js";
 import { applyPathCorners } from "./sweep.js";
+import { calcModeWeight } from "./animation/sample.js";
+import { ensurePlanarUvs, pushTriangulatedCap } from "./triangulate.js";
 import {
   edgesShareSmoothGroup,
   shapeAllowsRevolveCaps,
   sectionToPolylines3D,
-  sectionToPolyline3D,
   sectionToRevolvePolylines3D,
-  sectionToRing3D,
   type SectionPolyline3D,
 } from "./section.js";
 
-/** Shared flat-shaded triangle accumulator. */
+/** Shared flat-shaded triangle accumulator (positions + normals + planar UVs). */
 export class FlatMeshBuilder {
   positions: number[] = [];
   normals: number[] = [];
+  uvs: number[] = [];
 
   pushTri(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3): void {
     const n = new THREE.Vector3()
@@ -50,9 +51,12 @@ export class FlatMeshBuilder {
       "normal",
       new THREE.Float32BufferAttribute(this.normals, 3)
     );
+    ensurePlanarUvs(geom, this.positions, this.normals);
     return geom;
   }
 }
+
+export { ensurePlanarUvs } from "./triangulate.js";
 
 function orthonormalFrame(
   lengthVec: THREE.Vector3,
@@ -151,15 +155,12 @@ export function buildPrismGeometry(
   }
   const top = pts.map((p) => new THREE.Vector3(p.x, p.y, h));
   const mesh = new FlatMeshBuilder();
-  const o = new THREE.Vector3(0, 0, 0);
-  const ot = new THREE.Vector3(0, 0, h);
+  const down = new THREE.Vector3(0, 0, -1);
+  const up = new THREE.Vector3(0, 0, 1);
+  pushTriangulatedCap((a, b, c) => mesh.pushTri(a, b, c), pts, down);
+  pushTriangulatedCap((a, b, c) => mesh.pushTri(a, b, c), top, up);
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n;
-    // Bottom: outward = −Z
-    mesh.pushTri(o, pts[j]!, pts[i]!);
-    // Top
-    mesh.pushTri(ot, top[i]!, top[j]!);
-    // Side
     mesh.pushQuad(pts[i]!, pts[j]!, top[j]!, top[i]!);
   }
   return mesh.toGeometry();
@@ -342,10 +343,11 @@ function revolveOneProfile(
   side.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   side.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
   side.setIndex(indices);
+  ensurePlanarUvs(side);
 
   if (!canCap || full || !closed) return side;
 
-  // Triangulated end caps (fan from ring centroid).
+  // Ear-clip end caps (concave-safe), not a centroid fan.
   const caps = new FlatMeshBuilder();
   const ringAt = (col: number): THREE.Vector3[] => {
     const out: THREE.Vector3[] = [];
@@ -354,13 +356,14 @@ function revolveOneProfile(
   };
   const rStart = ringAt(0);
   const rEnd = ringAt(cols - 1);
-  const c0 = centroid(rStart);
-  const cN = centroid(rEnd);
-  for (let j = 0; j < m; j++) {
-    const j1 = (j + 1) % m;
-    caps.pushTri(c0, rStart[j1]!, rStart[j]!);
-    caps.pushTri(cN, rEnd[j]!, rEnd[j1]!);
-  }
+  const nStart = sectionBasis(rStart).normal;
+  const nEnd = sectionBasis(rEnd).normal;
+  pushTriangulatedCap(
+    (a, b, c) => caps.pushTri(a, b, c),
+    rStart,
+    nStart.clone().negate()
+  );
+  pushTriangulatedCap((a, b, c) => caps.pushTri(a, b, c), rEnd, nEnd);
   const capGeom = caps.toGeometry();
   if (!capGeom) return side;
   return mergeGeometriesKeepNormals(side, capGeom);
@@ -402,25 +405,27 @@ function mergeGeometriesKeepNormals(
 ): THREE.BufferGeometry {
   const pos: number[] = [];
   const nrm: number[] = [];
+  const uvs: number[] = [];
   const append = (g: THREE.BufferGeometry) => {
+    ensurePlanarUvs(g);
     const p = g.getAttribute("position");
     let n = g.getAttribute("normal");
     if (!n) {
       g.computeVertexNormals();
       n = g.getAttribute("normal");
     }
+    const uv = g.getAttribute("uv");
     const idx = g.getIndex();
+    const pushVert = (vi: number) => {
+      pos.push(p.getX(vi), p.getY(vi), p.getZ(vi));
+      nrm.push(n.getX(vi), n.getY(vi), n.getZ(vi));
+      if (uv) uvs.push(uv.getX(vi), uv.getY(vi));
+      else uvs.push(0, 0);
+    };
     if (idx) {
-      for (let i = 0; i < idx.count; i++) {
-        const vi = idx.getX(i);
-        pos.push(p.getX(vi), p.getY(vi), p.getZ(vi));
-        nrm.push(n.getX(vi), n.getY(vi), n.getZ(vi));
-      }
+      for (let i = 0; i < idx.count; i++) pushVert(idx.getX(i));
     } else {
-      for (let i = 0; i < p.count; i++) {
-        pos.push(p.getX(i), p.getY(i), p.getZ(i));
-        nrm.push(n.getX(i), n.getY(i), n.getZ(i));
-      }
+      for (let i = 0; i < p.count; i++) pushVert(i);
     }
     g.dispose();
   };
@@ -429,6 +434,9 @@ function mergeGeometriesKeepNormals(
   const out = new THREE.BufferGeometry();
   out.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   out.setAttribute("normal", new THREE.Float32BufferAttribute(nrm, 3));
+  const uvAttr = new THREE.Float32BufferAttribute(uvs, 2);
+  out.setAttribute("uv", uvAttr);
+  out.setAttribute("uv2", uvAttr.clone());
   return out;
 }
 
@@ -436,14 +444,6 @@ function centroid(pts: THREE.Vector3[]): THREE.Vector3 {
   const c = new THREE.Vector3();
   for (const p of pts) c.add(p);
   return c.multiplyScalar(1 / Math.max(pts.length, 1));
-}
-
-/** @deprecated Prefer sectionToRing3D from ./section.js */
-export function profileToRing3D(
-  section: Value | undefined,
-  circleSegs = 32
-): THREE.Vector3[] | null {
-  return sectionToRing3D(section, undefined, circleSegs);
 }
 
 function ringCentroid(ring: THREE.Vector3[]): THREE.Vector3 {
@@ -667,27 +667,24 @@ function polarAngle(
   return Math.atan2(d.dot(v), d.dot(u));
 }
 
-/** Extrude a closed section along dir × length. */
+/** Extrude closed section(s) along dir × length (each shape = island). */
 export function buildExtrudeGeometry(
   sectionVal: Value | undefined,
   dirVal: Value | undefined,
   length: number
 ): THREE.BufferGeometry | null {
-  const poly = sectionToPolyline3D(sectionVal, undefined, {
+  const polys = sectionToPolylines3D(sectionVal, undefined, {
     circleSegs: 32,
     forceClosed: true,
     identityFrame: true,
-  });
-  if (!poly || poly.points.length < 3) return null;
-  const ring = poly.points;
-  if (
-    !ring.every(
-      (p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z)
-    )
-  ) {
-    return null;
-  }
-  const groups = poly.edgeGroups;
+  }).filter(
+    (poly) =>
+      poly.points.length >= 3 &&
+      poly.points.every(
+        (p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z)
+      )
+  );
+  if (polys.length === 0) return null;
 
   let dir = new THREE.Vector3(0, 0, 1);
   if (
@@ -701,23 +698,32 @@ export function buildExtrudeGeometry(
   else dir.normalize();
 
   const h = Math.max(length, 1e-6);
+  let merged: THREE.BufferGeometry | null = null;
+  for (const poly of polys) {
+    const part = extrudeOneRing(poly.points, poly.edgeGroups, dir, h);
+    if (!part) continue;
+    merged = merged ? mergeGeometriesKeepNormals(merged, part) : part;
+  }
+  return merged;
+}
+
+function extrudeOneRing(
+  ring: THREE.Vector3[],
+  groups: number[] | undefined,
+  dir: THREE.Vector3,
+  h: number
+): THREE.BufferGeometry | null {
   const top = ring.map((p) => p.clone().addScaledVector(dir, h));
   const m = ring.length;
 
-  // Caps stay flat-shaded; sides use curve-run–aware smooth normals.
   const caps = new FlatMeshBuilder();
-  const o = ringCentroid(ring);
-  for (let i = 0; i < m; i++) {
-    const j = (i + 1) % m;
-    caps.pushTri(o, ring[j]!, ring[i]!); // bottom −dir
-  }
-  const ot = o.clone().addScaledVector(dir, h);
-  for (let i = 0; i < m; i++) {
-    const j = (i + 1) % m;
-    caps.pushTri(ot, top[i]!, top[j]!);
-  }
+  pushTriangulatedCap(
+    (a, b, c) => caps.pushTri(a, b, c),
+    ring,
+    dir.clone().negate()
+  );
+  pushTriangulatedCap((a, b, c) => caps.pushTri(a, b, c), top, dir);
 
-  // Outward side normals from edge × dir (ring assumed CCW about +dir).
   const edgeN: THREE.Vector3[] = [];
   for (let i = 0; i < m; i++) {
     const j = (i + 1) % m;
@@ -741,6 +747,7 @@ export function buildExtrudeGeometry(
 
   const positions: number[] = [];
   const normals: number[] = [];
+  const uvs: number[] = [];
   const indices: number[] = [];
   let base = 0;
   for (let i = 0; i < m; i++) {
@@ -751,7 +758,8 @@ export function buildExtrudeGeometry(
     const p1 = ring[j]!;
     const p2 = top[j]!;
     const p3 = top[i]!;
-    // Quad verts: bottom i, bottom j, top j, top i — duplicate for hard edges.
+    const u0 = i / m;
+    const u1 = (i + 1) / m;
     positions.push(
       p0.x, p0.y, p0.z,
       p1.x, p1.y, p1.z,
@@ -764,6 +772,7 @@ export function buildExtrudeGeometry(
       n1.x, n1.y, n1.z,
       n0.x, n0.y, n0.z
     );
+    uvs.push(u0, 0, u1, 0, u1, 1, u0, 1);
     indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
     base += 4;
   }
@@ -771,6 +780,9 @@ export function buildExtrudeGeometry(
   const side = new THREE.BufferGeometry();
   side.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   side.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  const uvAttr = new THREE.Float32BufferAttribute(uvs, 2);
+  side.setAttribute("uv", uvAttr);
+  side.setAttribute("uv2", uvAttr.clone());
   side.setIndex(indices);
 
   const capGeom = caps.toGeometry();
@@ -778,22 +790,9 @@ export function buildExtrudeGeometry(
   return mergeGeometriesKeepNormals(side, capGeom);
 }
 
-/** Loft blend law: remap t∈[0,1] → s∈[0,1]. Unknown → linear. */
+/** Loft blend law: same set as animation `calcMode` (§3.2 / §10.1). */
 function applyLoftBlend(t: number, blend: string): number {
-  const x = Math.min(1, Math.max(0, t));
-  switch (blend) {
-    case "sine":
-      return 1 - Math.cos((Math.PI * x) / 2);
-    case "cosine":
-      return 0.5 - 0.5 * Math.cos(Math.PI * x);
-    case "tan":
-      return Math.tan((Math.PI * x) / 4);
-    case "cotan":
-      return 1 - Math.tan((Math.PI * (1 - x)) / 4);
-    case "linear":
-    default:
-      return x;
-  }
+  return calcModeWeight(blend, t);
 }
 
 function asSectionMap(v: Value | undefined): Record<string, Value> | null {
@@ -1052,21 +1051,60 @@ export function buildLoftGeometry(
   const guideCum = guidePts.length >= 2 ? polylineArcTable(guidePts) : null;
   const useGuide = !!(guideCum && (guideCum[guideCum.length - 1] ?? 0) > 1e-9);
 
-  const rawPolys: SectionPolyline3D[] = [];
+  // Each section may contain multiple closed shapes (islands). Loft shape
+  // index i across all sections as a separate solid, then merge.
+  const perSection: SectionPolyline3D[][] = [];
   const sectionOrigins: THREE.Vector3[] = [];
   for (const p of sectionsVal) {
-    // Draft 0.2 section pose is `s3dx:transform` only — same as extrude.
-    const poly = sectionToPolyline3D(p as Value, undefined, {
-      // Match cone/cylinder specular quality for circle↔circle loft.
+    const polys = sectionToPolylines3D(p as Value, undefined, {
       circleSegs: 96,
       forceClosed: true,
       identityFrame: true,
-    });
-    if (!poly || poly.points.length < 3) return null;
-    rawPolys.push(poly);
+    }).filter((poly) => poly.points.length >= 3);
+    if (polys.length === 0) return null;
+    perSection.push(polys);
     sectionOrigins.push(sectionOriginFromValue(p as Value));
   }
+  const shapeCount = Math.max(...perSection.map((s) => s.length));
+  const shapeMin = Math.min(...perSection.map((s) => s.length));
+  if (shapeMin !== shapeCount) {
+    console.warn(
+      `[svg3dx-viewer] loft sections have unequal shape counts (${shapeMin}–${shapeCount}); padding with the last ring per section`
+    );
+  }
+  let loftMerged: THREE.BufferGeometry | null = null;
+  for (let shapeIdx = 0; shapeIdx < shapeCount; shapeIdx++) {
+    const rawPolys: SectionPolyline3D[] = [];
+    for (const shapes of perSection) {
+      rawPolys.push(shapes[Math.min(shapeIdx, shapes.length - 1)]!);
+    }
+    const part = buildLoftGeometryFromRings(
+      rawPolys,
+      sectionOrigins,
+      guidePts,
+      guideCum,
+      useGuide,
+      solid,
+      blend
+    );
+    if (!part) continue;
+    loftMerged = loftMerged
+      ? mergeGeometriesKeepNormals(loftMerged, part)
+      : part;
+  }
+  return loftMerged;
+}
 
+/** Skin one matched ring chain (one island across loft sections). */
+function buildLoftGeometryFromRings(
+  rawPolys: SectionPolyline3D[],
+  sectionOrigins: THREE.Vector3[],
+  guidePts: THREE.Vector3[],
+  guideCum: number[] | null,
+  useGuide: boolean,
+  solid: boolean,
+  blend: string
+): THREE.BufferGeometry | null {
   // CCW / ring rotation use each section's own plane — projecting a tilted
   // ring onto the first section UV collapses it (elbow loft mid-pinch).
   const oriented: THREE.Vector3[][] = [];
@@ -1375,22 +1413,24 @@ export function buildLoftGeometry(
   side.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
   side.setIndex(indices);
 
-  if (!solid) return side;
+  if (!solid) {
+    ensurePlanarUvs(side);
+    return side;
+  }
 
-  // Caps from original (undensified) rings — flat, true polygon/circle silhouette.
+  // Caps from original (undensified) rings — ear-clip, not fan (concave-safe).
   const caps = new FlatMeshBuilder();
   const first = oriented[0]!;
   const last = oriented[oriented.length - 1]!;
-  const c0 = ringCentroid(first);
-  const cN = ringCentroid(last);
-  for (let i = 0; i < first.length; i++) {
-    const j = (i + 1) % first.length;
-    caps.pushTri(c0, first[j]!, first[i]!);
-  }
-  for (let i = 0; i < last.length; i++) {
-    const j = (i + 1) % last.length;
-    caps.pushTri(cN, last[i]!, last[j]!);
-  }
+  const n0 = sectionBasis(first).normal;
+  const nN = sectionBasis(last).normal;
+  pushTriangulatedCap(
+    (a, b, c) => caps.pushTri(a, b, c),
+    first,
+    n0.clone().negate()
+  );
+  pushTriangulatedCap((a, b, c) => caps.pushTri(a, b, c), last, nN);
+  ensurePlanarUvs(side);
   const capGeom = caps.toGeometry();
   if (!capGeom) return side;
   return mergeGeometriesKeepNormals(side, capGeom);
