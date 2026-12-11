@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Allow `three-mesh-bvh@^0.10.1` (with `three-bvh-csg@^0.0.19`, which fixes 0.10 `bvhcast` triangle indices)
+
 ## [0.2.13] - 2026-12-11
 
 Depends on `svg3dx-ffi-wasm@^0.2.10`.

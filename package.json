@@ -33,7 +33,7 @@
   "dependencies": {
     "svg3dx-ffi-wasm": "^0.2.10",
     "three-bvh-csg": "^0.0.19",
-    "three-mesh-bvh": "0.9.18"
+    "three-mesh-bvh": "^0.10.1"
   },
   "peerDependencies": {
     "three": ">=0.160.0"

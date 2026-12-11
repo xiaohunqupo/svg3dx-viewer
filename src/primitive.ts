@@ -453,7 +453,7 @@ export function buildPrimitive(
       if (!Number.isFinite(r) || r <= 0) return null;
       // Icosahedron detail 9 ≈ UV 32×32 triangle count, but edges are
       // near-uniform so the silhouette stays round from every angle.
-      // CSG (three-bvh-csg @ three-mesh-bvh 0.9.18) stays watertight.
+      // CSG (three-bvh-csg @ three-mesh-bvh 0.10+) stays watertight.
       geometry = new THREE.IcosahedronGeometry(r, 9);
       if (hasParam(params, "center")) {
         const center = vec3(param(params, "center"));
