@@ -447,11 +447,7 @@ export class TextureRuntime {
     const fn = (desc.fn_name || "").toLowerCase();
     const res = Math.max(16, Math.min(2048, Math.round(desc.resolution ?? 256)));
     const data = bakeProcedural(desc, this.library);
-    const tex = new THREE.DataTexture(
-      data as unknown as BufferSource,
-      res,
-      res
-    );
+    const tex = new THREE.DataTexture(data, res, res);
     tex.needsUpdate = true;
     tex.flipY = false;
     applyTextureTransform(tex, desc, this.anisotropy);

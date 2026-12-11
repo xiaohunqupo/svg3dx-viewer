@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { Font, FontLoader } from "three/addons/loaders/FontLoader.js";
 import { SVGLoader } from "three/addons/loaders/SVGLoader.js";
-import helvetikerRegular from "three/examples/fonts/helvetiker_regular.typeface.json";
+import helvetikerRegular from "./assets/helvetiker_regular.typeface.json";
 
 const S3DX_NS_0_2 = "urn:s3dx:draft:0.2";
 
