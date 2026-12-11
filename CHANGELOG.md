@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.13] - 2026-12-11
+
+Depends on `svg3dx-ffi-wasm@^0.2.10`.
+
+### Added
+
+- Group-scoped animation overrides via WASM `replaceScopedParams` / `setScopedParams`
+- Loft/sweep `path` meshing; sweep/pipe fillet radius planning and safety checks
+- Public WASM helpers: `optimizeXml`, `serializeXml`, `openSvg3dxz`, `openDocumentBytes`, `createSvg3dxzPackage`
+- `seedParamsFromDeclared`, `pointsFromValue` / `flattenNumbers`, `parseSvgPath2D` / `parseSvgPathSubpaths2D`
+- Vitest unit tests (`happy-dom`) and CI `npm test` before build
+
+### Changed
+
+- Require `svg3dx-ffi-wasm@^0.2.10` (core 0.2.10: scoped params, loft `path`)
+- SVG 2D overlay covers more elements/attrs; bool operand handling and browse wheel delta normalization
+- `resolveAttr` surfaces concrete error messages from WASM failures
+
 ## [0.2.12] - 2026-12-10
 
 Depends on `svg3dx-ffi-wasm@^0.2.9`.
@@ -167,6 +185,7 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.13]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.10...v0.2.11
 [0.2.10]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.9...v0.2.10
