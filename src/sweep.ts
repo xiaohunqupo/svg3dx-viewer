@@ -618,6 +618,55 @@ function pathShapeFromSides(
   return null;
 }
 
+/** Max |offset| of the 2D profile from the path (conservative bend clearance). */
+function profileRadialExtent(ring: THREE.Vector2[]): number {
+  let m = 0;
+  for (const p of ring) {
+    m = Math.max(m, Math.hypot(p.x, p.y));
+  }
+  return m;
+}
+
+/**
+ * Planned round-fillet radius after edge trim caps (mirrors applyPathCorners).
+ * Returns 0 when the path has no filletable kink.
+ */
+function plannedFilletRadius(
+  pts: THREE.Vector3[],
+  cornerRadius: number | undefined
+): number {
+  const path = dedupePolyline(pts);
+  if (path.length < 3) return 0;
+  let minEdge = Infinity;
+  for (let i = 0; i < path.length - 1; i++) {
+    minEdge = Math.min(minEdge, path[i]!.distanceTo(path[i + 1]!));
+  }
+  if (!(minEdge > 0) || !Number.isFinite(minEdge)) return 0;
+  let R =
+    cornerRadius != null && cornerRadius > 0
+      ? cornerRadius
+      : Math.max(minEdge * 0.25, 1e-6);
+  // applyPathCorners: trim ≤ 0.49·edge; 90° → R_eff ≤ trim.
+  const maxR = minEdge * 0.49;
+  return Math.min(R, maxR);
+}
+
+/**
+ * Round centerline fillet is only safe when R exceeds the profile reach;
+ * otherwise the section crosses the bend center and skins self-intersect
+ * (coplanar fan → z-fighting flicker). Fall back to sharp joins.
+ */
+function roundFilletSafeForProfile(
+  pts: THREE.Vector3[],
+  cornerRadius: number | undefined,
+  ring: THREE.Vector2[]
+): boolean {
+  const R = plannedFilletRadius(pts, cornerRadius);
+  if (!(R > 1e-9)) return false;
+  const ext = profileRadialExtent(ring);
+  return R > ext + 1e-4;
+}
+
 /** Bisector section frame between two same-origin frames (for chamfer crease). */
 function bisectorFrame(fin: Frame, fout: Frame): Frame {
   const sum = fin.t.clone().add(fout.t);
@@ -788,6 +837,26 @@ function appendSmoothSlotRun(
     }
 
     for (let i = 0; i < S - 1; i++) {
+      const p0 = slots[i]!.pos[j]!;
+      const p1 = slots[i]!.pos[j1]!;
+      const q0 = slots[i + 1]!.pos[j]!;
+      const q1 = slots[i + 1]!.pos[j1]!;
+      // Skip collapsed / zero-area strips (self-intersecting bends leave these).
+      if (
+        p0.distanceToSquared(q0) < COLLAPSE_EPS2 &&
+        p1.distanceToSquared(q1) < COLLAPSE_EPS2
+      ) {
+        continue;
+      }
+      const e1 = new THREE.Vector3().subVectors(p1, p0);
+      const e2 = new THREE.Vector3().subVectors(q0, p0);
+      const e3 = new THREE.Vector3().subVectors(q1, p0);
+      if (
+        e1.clone().cross(e2).lengthSq() < 1e-20 &&
+        e1.clone().cross(e3).lengthSq() < 1e-20
+      ) {
+        continue;
+      }
       const a = base + i * 2;
       const b = a + 1;
       const c = a + 3;
@@ -956,11 +1025,18 @@ export function buildSweepGeometry(
     else refDir.normalize();
   }
 
-  const shaped = pathShapeFromSides(sides);
+  const shapedWant = pathShapeFromSides(sides);
+  // Large profiles (e.g. flag section spanning past the bend center) cannot
+  // take a path fillet — use bevel/miter dual frames instead of a self-intersecting tube.
+  const shaped =
+    shapedWant &&
+    roundFilletSafeForProfile(rawPts, shapedWant.radius, profile.ring)
+      ? shapedWant
+      : null;
   const pathPts = shaped
     ? applyPathCorners(rawPts, shaped.mode, shaped.radius)
     : dedupePolyline(rawPts);
-  // Equal round → shaped path; otherwise dual-frame joins at kinks.
+  // Equal round (and fits) → shaped path; otherwise dual-frame joins at kinks.
   const frameStyle = shaped ? shaped.mode : "bevel";
   const t0 = pathPts[1]!.clone().sub(pathPts[0]!).normalize();
   const attitude = resolveSectionAttitude(sectionVal, t0);
@@ -1075,7 +1151,11 @@ export function buildPipeGeometry(
     innerCornerRadiusRaw
   );
   const miterLimit = resolveMiterLimit(miterLimitRaw);
-  const shaped = pathShapeFromSides(sides);
+  const shapedWant = pathShapeFromSides(sides);
+  const shaped =
+    shapedWant && plannedFilletRadius(rawPts, shapedWant.radius) > R + 1e-4
+      ? shapedWant
+      : null;
   const pathPts = shaped
     ? applyPathCorners(rawPts, shaped.mode, shaped.radius)
     : dedupePolyline(rawPts);
