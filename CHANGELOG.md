@@ -9,9 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.14] - 2026-12-12
+
+Depends on `svg3dx-ffi-wasm@^0.2.11`.
+
+### Added
+
+- CSG smoke tests (`tests/bool-csg.test.ts`)
+- Vendored Helvetiker typeface (three dropped `examples/fonts`)
+
 ### Changed
 
-- Allow `three-mesh-bvh@^0.10.1` (with `three-bvh-csg@^0.0.19`, which fixes 0.10 `bvhcast` triangle indices)
+- Require `svg3dx-ffi-wasm@^0.2.11` (core 0.2.11: `roxmltree` 0.21)
+- `three@0.187` / `three-bvh-csg@^0.0.19`; allow `three-mesh-bvh@^0.10.1` (0.10 `bvhcast` triangle-index fix)
+- SVG 2D default-font docs: coordinate mapping and authored SVG guidance
 
 ## [0.2.13] - 2026-12-11
 
@@ -189,6 +200,7 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.14]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.10...v0.2.11
