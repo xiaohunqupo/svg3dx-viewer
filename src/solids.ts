@@ -877,8 +877,51 @@ function samplePolylineAtArc(
   return pts[pts.length - 1]!.clone();
 }
 
-/** Unit tangent at arc-length s; bisects in/out at sharp vertices. */
-function polylineTangentAt(
+/**
+ * Tangent at a polyline vertex. Interior points use the in/out bisector —
+ * the same frame tangent sweep uses on a round path — so a circular arc's
+ * vertex tangent matches the curve instead of either adjacent chord.
+ */
+function polylineVertexTangent(pts: THREE.Vector3[], i: number): THREE.Vector3 {
+  const last = pts.length - 1;
+  if (pts.length < 2) return new THREE.Vector3(1, 0, 0);
+  if (i <= 0) {
+    const seg = pts[1]!.clone().sub(pts[0]!);
+    return seg.lengthSq() > 1e-20 ? seg.normalize() : new THREE.Vector3(1, 0, 0);
+  }
+  if (i >= last) {
+    const seg = pts[last]!.clone().sub(pts[last - 1]!);
+    return seg.lengthSq() > 1e-20 ? seg.normalize() : new THREE.Vector3(1, 0, 0);
+  }
+  const tin = pts[i]!.clone().sub(pts[i - 1]!);
+  const tout = pts[i + 1]!.clone().sub(pts[i]!);
+  if (tin.lengthSq() > 1e-20) tin.normalize();
+  if (tout.lengthSq() > 1e-20) tout.normalize();
+  const sum = tin.add(tout);
+  if (sum.lengthSq() > 1e-12) return sum.normalize();
+  return tout.lengthSq() > 1e-20 ? tout : new THREE.Vector3(1, 0, 0);
+}
+
+/**
+ * cos(35°). A bisector farther than 35° off the chord is a sharp miter:
+ * sweeping it along the whole edge would tilt a long straight leg.
+ * 35° sits between a coarse arc (half-step ≲ 22°) and a 90° corner (45°).
+ */
+const FRAME_TANGENT_SHARP_DOT = Math.cos((35 * Math.PI) / 180);
+
+/**
+ * Section-frame tangent at arc-length `s` — used for both the skin position
+ * and the vertex normal.
+ *
+ * Gentle chords lerp the endpoint bisectors so the ring turns *inside* the
+ * chord. A raw chord tangent is constant on the chord; painting a rotating
+ * normal onto that frozen plane makes normal azimuth step evenly while the
+ * vertices' angles do not, so dN/ds pulses and the specular bands.
+ *
+ * Sharp miters keep the chord tangent (exact interior vertex still uses the
+ * bisector, same as sweep).
+ */
+function polylineFrameTangentAt(
   pts: THREE.Vector3[],
   cum: number[],
   s: number
@@ -890,21 +933,26 @@ function polylineTangentAt(
     const a = cum[i]!;
     const b = cum[i + 1]!;
     if (target <= b + 1e-9 || i === pts.length - 2) {
-      // Exact interior vertex → miter bisector (same as sweep round frames).
-      if (i > 0 && Math.abs(target - a) < 1e-7) {
-        const tin = pts[i]!.clone().sub(pts[i - 1]!);
-        const tout = pts[i + 1]!.clone().sub(pts[i]!);
-        if (tin.lengthSq() > 1e-20) tin.normalize();
-        if (tout.lengthSq() > 1e-20) tout.normalize();
-        const sum = tin.add(tout);
-        if (sum.lengthSq() > 1e-12) return sum.normalize();
-        return tout;
-      }
+      const ta = polylineVertexTangent(pts, i);
+      const tb = polylineVertexTangent(pts, i + 1);
       const seg = pts[i + 1]!.clone().sub(pts[i]!);
-      return seg.lengthSq() > 1e-20 ? seg.normalize() : new THREE.Vector3(1, 0, 0);
+      const chord =
+        seg.lengthSq() > 1e-20 ? seg.normalize() : new THREE.Vector3(1, 0, 0);
+      const gentle =
+        chord.dot(ta) >= FRAME_TANGENT_SHARP_DOT &&
+        chord.dot(tb) >= FRAME_TANGENT_SHARP_DOT;
+      if (!gentle) {
+        if (i > 0 && Math.abs(target - a) < 1e-7) return ta;
+        return chord;
+      }
+      const span = b - a;
+      const t =
+        span > 1e-12 ? THREE.MathUtils.clamp((target - a) / span, 0, 1) : 0;
+      const mixed = ta.lerp(tb, t);
+      return mixed.lengthSq() > 1e-12 ? mixed.normalize() : tb;
     }
   }
-  return pts[pts.length - 1]!.clone().sub(pts[pts.length - 2]!).normalize();
+  return polylineVertexTangent(pts, pts.length - 1);
 }
 
 function projectPerpToTangent(
@@ -956,7 +1004,7 @@ function transportGuideAxes(
   prevB: THREE.Vector3 | null,
   seedN: THREE.Vector3 | null
 ): { t: THREE.Vector3; n: THREE.Vector3; b: THREE.Vector3 } {
-  const t = polylineTangentAt(pathPts, cum, s);
+  const t = polylineFrameTangentAt(pathPts, cum, s);
   let n: THREE.Vector3;
   if (prevN && prevT) {
     n = rotateAlignVec(prevN, prevT, t);
@@ -1010,10 +1058,16 @@ function guideCenterAt(
  * aligned — polar rays twist when aspect ratios differ. Different counts
  * (e.g. rect↔circle): match by polar angle.
  *
- * Lighting: along the loft, normals follow the morphing skin (∂profile × ∂loft).
+ * Lighting: without a guide, normals follow the morphing skin (∂profile × ∂loft).
+ * With a guide, each ring's frame (position and vertex normal) uses the same
+ * tangent: bisectors lerped along a gentle chord, so the section turns with
+ * the curve. Normals-only alignment left the ring locked to the chord, and
+ * the specular slope pulsed inside every path sample.
  * Around the profile: line segs densify as soft runs (rect→circle panels smooth);
  * curve runs keep sample density so arc/circle vertex normals stay continuous.
- * Joins between segs / arc↔line stay hard. Caps stay flat.
+ * Joins between segs / arc↔line stay hard. The closing ring uses that same
+ * path frame (not the raw section plane). Caps are flat on the terminal
+ * rings — ±path tangent, a hard edge against the side.
  * Intermediate sections densify along the loft so non-planar quads don't facet.
  * `blend` only remaps shape morph weight (趋近律) — it does not change normals.
  */
@@ -1255,6 +1309,14 @@ function buildLoftGeometryFromRings(
     ? Math.max(48, Math.ceil(guideLen / 6))
     : Math.max(16, Math.ceil(64 / Math.max(S - 1, 1)));
   const skin: THREE.Vector3[][] = [];
+  // Path rows: same frame builds the ring and the vertex normals.
+  const guideShade: ({
+    x: THREE.Vector3;
+    y: THREE.Vector3;
+    t: THREE.Vector3;
+    c: THREE.Vector3;
+    uv: { u: number; v: number }[];
+  } | null)[] = [];
   const xAxis = new THREE.Vector3();
   const yAxis = new THREE.Vector3();
   const q = new THREE.Quaternion();
@@ -1277,9 +1339,13 @@ function buildLoftGeometryFromRings(
     if (useGuide && sectionFrames[s] && guidePts && guideCum) {
       prevN = sectionFrames[s]!.n.clone();
       prevB = sectionFrames[s]!.b.clone();
-      prevT = polylineTangentAt(guidePts, guideCum, s0);
+      prevT = polylineFrameTangentAt(guidePts, guideCum, s0);
     }
-    for (let ti = 0; ti < loftDiv; ti++) {
+    // Last span includes t=1 so the closing ring is the path frame, same as
+    // every interior ring. A raw section here sits on a different plane and
+    // the last strip tears (normals swing toward the cap).
+    const steps = s === S - 2 ? loftDiv + 1 : loftDiv;
+    for (let ti = 0; ti < steps; ti++) {
       const t = ti / loftDiv;
       const shapeW = applyLoftBlend(t, blend);
       let c: THREE.Vector3 | null = null;
@@ -1295,6 +1361,11 @@ function buildLoftGeometryFromRings(
       if (!c) {
         c = new THREE.Vector3().lerpVectors(centers[s]!, centers[s + 1]!, t);
       }
+      let pending: {
+        x: THREE.Vector3;
+        y: THREE.Vector3;
+        t: THREE.Vector3;
+      } | null = null;
       if (useGuide && guidePts && guideCum && s1 > s0 + 1e-9) {
         const sArc = s0 + (s1 - s0) * t;
         const fr = transportGuideAxes(
@@ -1311,6 +1382,13 @@ function buildLoftGeometryFromRings(
         prevT = fr.t;
         prevN = fr.n;
         prevB = fr.b;
+        // Same frame as the ring. A second rotation onto a shading tangent
+        // leaves positions on a different plane than the normals.
+        pending = {
+          x: xAxis.clone(),
+          y: yAxis.clone(),
+          t: fr.t.clone(),
+        };
       } else {
         // No path: pose slerps with centerline t; blend only remaps UV morph.
         q.copy(q0).slerp(q1, t);
@@ -1319,11 +1397,13 @@ function buildLoftGeometryFromRings(
         yAxis.setFromMatrixColumn(m, 1);
       }
       const row: THREE.Vector3[] = [];
+      const rowUv: { u: number; v: number }[] = [];
       for (let i = 0; i < count; i++) {
         const a = uvs[s]![i]!;
         const b = uvs[s + 1]![i]!;
         const u = a.u + (b.u - a.u) * shapeW;
         const v = a.v + (b.v - a.v) * shapeW;
+        rowUv.push({ u, v });
         row.push(
           c
             .clone()
@@ -1331,20 +1411,57 @@ function buildLoftGeometryFromRings(
             .addScaledVector(yAxis, v)
         );
       }
+      if (pending) {
+        guideShade.push({ ...pending, c: c.clone(), uv: rowUv });
+      } else {
+        guideShade.push(null);
+      }
       skin.push(row);
     }
   }
-  skin.push(rings[S - 1]!.map((p) => p.clone()));
 
   const rows = skin.length;
 
-  /** Outward normal for profile edge `e` at loft row `s`, vertex `vi` on that edge. */
+  /**
+   * Outward normal for profile edge `e` at loft row `s`, vertex `vi` on that edge.
+   * Guide rows use the same frame that placed the ring (sweep-style).
+   * Other rows use the tessellated skin (∂profile × ∂loft).
+   * The first and last rows take a one-sided loft step, so the wall normal
+   * stays on the side and is not blended with the flat cap.
+   */
   const edgeNormalAt = (
     s: number,
     e: number,
     vi: number
   ): THREE.Vector3 => {
     const j = (e + 1) % count;
+    const shade = guideShade[s];
+    if (shade) {
+      const a = shade.uv[e]!;
+      const b = shade.uv[j]!;
+      const edge = new THREE.Vector3()
+        .addScaledVector(shade.x, b.u - a.u)
+        .addScaledVector(shade.y, b.v - a.v);
+      const s0 = Math.max(0, s - 1);
+      const s1 = Math.min(rows - 1, s + 1);
+      const sh0 = guideShade[s0];
+      const sh1 = guideShade[s1];
+      const loft = shade.t.clone();
+      if (sh0 && sh1) {
+        const p0 = sh0.uv[vi]!;
+        const p1 = sh1.uv[vi]!;
+        const chord = Math.max(sh0.c.distanceTo(sh1.c), 1e-8);
+        loft
+          .multiplyScalar(chord)
+          .addScaledVector(shade.x, p1.u - p0.u)
+          .addScaledVector(shade.y, p1.v - p0.v);
+      }
+      const n = new THREE.Vector3().crossVectors(edge, loft);
+      if (n.lengthSq() < 1e-16) n.crossVectors(edge, shade.t);
+      if (n.lengthSq() < 1e-16) n.set(1, 0, 0);
+      else n.normalize();
+      return n;
+    }
     const row = skin[s]!;
     const edgeT = new THREE.Vector3().subVectors(row[j]!, row[e]!);
     const s0 = Math.max(0, s - 1);
@@ -1366,7 +1483,6 @@ function buildLoftGeometryFromRings(
   /**
    * Profile-aware normal at vertex `j` for strip of edge `e`.
    * Soft only inside the same curve run; seg corners stay hard.
-   * Along loft, `edgeNormalAt` already follows the morphing skin.
    */
   const stripVertexNormal = (
     s: number,
@@ -1418,18 +1534,20 @@ function buildLoftGeometryFromRings(
     return side;
   }
 
-  // Caps from original (undensified) rings — ear-clip, not fan (concave-safe).
+  // Caps on the terminal skin rings (same vertices as the side) so the
+  // junction is a hard edge: flat ±path tangent, not blended into the side.
+  // No guide: section plane of those rings (pose slerp already lands on it).
   const caps = new FlatMeshBuilder();
-  const first = oriented[0]!;
-  const last = oriented[oriented.length - 1]!;
-  const n0 = sectionBasis(first).normal;
-  const nN = sectionBasis(last).normal;
-  pushTriangulatedCap(
-    (a, b, c) => caps.pushTri(a, b, c),
-    first,
-    n0.clone().negate()
-  );
-  pushTriangulatedCap((a, b, c) => caps.pushTri(a, b, c), last, nN);
+  const first = skin[0]!;
+  const last = skin[rows - 1]!;
+  const sh0 = guideShade[0];
+  const shN = guideShade[rows - 1];
+  const nStart = sh0
+    ? sh0.t.clone().negate()
+    : sectionBasis(first).normal.clone().negate();
+  const nEnd = shN ? shN.t.clone() : sectionBasis(last).normal.clone();
+  pushTriangulatedCap((a, b, c) => caps.pushTri(a, b, c), first, nStart);
+  pushTriangulatedCap((a, b, c) => caps.pushTri(a, b, c), last, nEnd);
   ensurePlanarUvs(side);
   const capGeom = caps.toGeometry();
   if (!capGeom) return side;
