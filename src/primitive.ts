@@ -32,6 +32,16 @@ function num(v: Value | undefined, fallback = 0): number {
   return typeof v === "number" ? v : fallback;
 }
 
+/** Spec §3.2.2: length / diameter / radius (and axial height) must be > 0. */
+function isPositive(n: number): boolean {
+  return Number.isFinite(n) && n > 0;
+}
+
+/** Non-negative finite (cone tip `topDiameter="0"`). */
+function isNonNegative(n: number): boolean {
+  return Number.isFinite(n) && n >= 0;
+}
+
 /**
  * Look up a param by SVG attr name (spec §3.2 lowerCamelCase).
  * Also accepts PascalCase leftovers for older hosts.
@@ -70,15 +80,14 @@ function buildZAxisCylinderGeometry(
   height: number,
   radialSegments = 32
 ): THREE.BufferGeometry {
-  const h = Math.max(height, 1e-6);
   const geometry = new THREE.CylinderGeometry(
     radiusTop,
     radiusBottom,
-    h,
+    height,
     radialSegments
   );
   geometry.rotateX(Math.PI / 2);
-  settleZBottomAtOrigin(geometry, h);
+  settleZBottomAtOrigin(geometry, height);
   return geometry;
 }
 
@@ -109,7 +118,7 @@ function buildZAxisConeGeometry(
   height: number,
   radialSegments?: number
 ): THREE.BufferGeometry {
-  const h = Math.max(height, 1e-6);
+  const h = height;
   const rb = Math.max(radiusBottom, 0);
   const rt = Math.max(radiusTop, 0);
   const segs = Math.max(3, radialSegments ?? coneRadialSegments(rb, rt));
@@ -435,6 +444,8 @@ export function buildPrimitive(
       const l = num(param(params, "length"), 1);
       const w = num(param(params, "width"), 1);
       const h = num(param(params, "height"), 1);
+      // Spec §3.2.2: length-class attrs must be positive → skip + warn.
+      if (!isPositive(l) || !isPositive(w) || !isPositive(h)) return null;
       if (hasParam(params, "lengthVec") || hasParam(params, "widthVec")) {
         const lengthDir = vec3(param(params, "lengthVec"), [1, 0, 0]);
         const widthDir = vec3(param(params, "widthVec"), [0, 1, 0]);
@@ -450,7 +461,7 @@ export function buildPrimitive(
       // default="50" — not a when-omitted evaluator value. Missing/invalid → skip.
       if (!hasParam(params, "radius")) return null;
       const r = num(param(params, "radius"), NaN);
-      if (!Number.isFinite(r) || r <= 0) return null;
+      if (!isPositive(r)) return null;
       // Icosahedron detail 9 ≈ UV 32×32 triangle count, but edges are
       // near-uniform so the silhouette stays round from every angle.
       // CSG (three-bvh-csg @ three-mesh-bvh 0.10+) stays watertight.
@@ -463,17 +474,20 @@ export function buildPrimitive(
     }
     case "cylinder": {
       const d = num(param(params, "diameter"), 1);
+      if (!isPositive(d)) return null;
       if (
         hasParam(params, "bottomCenterPt") ||
         hasParam(params, "topCenterPt")
       ) {
         const bottom = vec3(param(params, "bottomCenterPt"));
         const top = vec3(param(params, "topCenterPt"), [0, 0, 1]);
-        const height = bottom.distanceTo(top) || 1;
+        const height = bottom.distanceTo(top);
+        if (!isPositive(height)) return null;
         geometry = new THREE.CylinderGeometry(d / 2, d / 2, height, 32);
         alignAxisY(geometry, bottom, top);
       } else {
         const height = num(param(params, "height"), 1);
+        if (!isPositive(height)) return null;
         geometry = buildZAxisCylinderGeometry(d / 2, d / 2, height);
       }
       break;
@@ -483,30 +497,37 @@ export function buildPrimitive(
       // Spec: `sector-cylinder` (OCC MakeCylinder(r, h, angle)).
       // `cutcylinder` is a legacy alias. θ=0 at +X, CCW about axis.
       const d = num(param(params, "diameter"), 1);
+      if (!isPositive(d)) return null;
       const angleDeg = THREE.MathUtils.clamp(
         num(param(params, "angle"), 360),
         0,
         360
       );
+      // angle=0 is degenerate (no swept volume).
+      if (!(angleDeg > 0)) return null;
       if (
         hasParam(params, "bottomCenterPt") ||
         hasParam(params, "topCenterPt")
       ) {
         const bottom = vec3(param(params, "bottomCenterPt"));
         const top = vec3(param(params, "topCenterPt"), [0, 0, 1]);
-        const height = bottom.distanceTo(top) || 1;
+        const height = bottom.distanceTo(top);
+        if (!isPositive(height)) return null;
         geometry = buildSectorCylinderGeometry(d / 2, height, angleDeg);
         alignAxisZ(geometry, bottom, top);
       } else {
         const height = num(param(params, "height"), 1);
+        if (!isPositive(height)) return null;
         geometry = buildSectorCylinderGeometry(d / 2, height, angleDeg);
-        settleZBottomAtOrigin(geometry, Math.max(height, 1e-6));
+        settleZBottomAtOrigin(geometry, height);
       }
       break;
     }
     case "cone": {
+      // Spec: diameters/radii positive; `topDiameter="0"` tip is allowed.
       const bottomD = num(param(params, "bottomDiameter"), 1);
       const topD = num(param(params, "topDiameter"), 0);
+      if (!isPositive(bottomD) || !isNonNegative(topD)) return null;
       const rb = bottomD / 2;
       const rt = topD / 2;
       if (
@@ -515,13 +536,15 @@ export function buildPrimitive(
       ) {
         const bottom = vec3(param(params, "bottomCenterPt"));
         const top = vec3(param(params, "topCenterPt"), [0, 0, 1]);
-        const height = bottom.distanceTo(top) || 1;
+        const height = bottom.distanceTo(top);
+        if (!isPositive(height)) return null;
         // Builder is bottom-at-z=0; alignAxisZ expects a centered Z-up solid.
         geometry = buildZAxisConeGeometry(rb, rt, height);
         geometry.translate(0, 0, -height / 2);
         alignAxisZ(geometry, bottom, top);
       } else {
         const height = num(param(params, "height"), 1);
+        if (!isPositive(height)) return null;
         geometry = buildZAxisConeGeometry(rb, rt, height);
       }
       break;
@@ -529,7 +552,14 @@ export function buildPrimitive(
     case "torus": {
       const d1 = num(param(params, "diameter1"), 1);
       const d2 = num(param(params, "diameter2"), 0.2);
-      const angleDeg = num(param(params, "angle"), 360);
+      if (!isPositive(d1) || !isPositive(d2)) return null;
+      const angleDeg = THREE.MathUtils.clamp(
+        num(param(params, "angle"), 360),
+        0,
+        360
+      );
+      // angle=0 is degenerate (no toroidal sweep).
+      if (!(angleDeg > 0)) return null;
       geometry = new THREE.TorusGeometry(
         d1 / 2,
         d2 / 2,
@@ -552,9 +582,10 @@ export function buildPrimitive(
     case "wedge": {
       // Spec §3.2 / AutoCAD WEDGE: taper along length toward the thin end.
       // topLength = upper-face length from the thick end (0 → pointed).
-      const l = Math.max(num(param(params, "length"), 1), 1e-6);
-      const w = Math.max(num(param(params, "width"), 1), 1e-6);
-      const h = Math.max(num(param(params, "height"), 1), 1e-6);
+      const l = num(param(params, "length"), 1);
+      const w = num(param(params, "width"), 1);
+      const h = num(param(params, "height"), 1);
+      if (!isPositive(l) || !isPositive(w) || !isPositive(h)) return null;
       const topL = THREE.MathUtils.clamp(num(param(params, "topLength"), 0), 0, l);
       const lengthDir = hasParam(params, "lengthVec")
         ? vec3(param(params, "lengthVec"), [1, 0, 0])
@@ -566,9 +597,10 @@ export function buildPrimitive(
       break;
     }
     case "pyramid": {
-      const l = Math.max(num(param(params, "length"), 1), 1e-6);
-      const w = Math.max(num(param(params, "width"), 1), 1e-6);
-      const h = Math.max(num(param(params, "height"), 1), 1e-6);
+      const l = num(param(params, "length"), 1);
+      const w = num(param(params, "width"), 1);
+      const h = num(param(params, "height"), 1);
+      if (!isPositive(l) || !isPositive(w) || !isPositive(h)) return null;
       const topL = Math.max(num(param(params, "topLength"), 0), 0);
       const topWRaw = param(params, "topWidth");
       const topW =
@@ -621,10 +653,12 @@ export function buildPrimitive(
     }
     case "extrude":
     case "polylinestretch": {
+      const extrudeLen = num(param(params, "length"), 1);
+      if (!isPositive(extrudeLen)) return null;
       geometry = buildExtrudeGeometry(
         param(params, "section"),
         param(params, "dir"),
-        num(param(params, "length"), 1)
+        extrudeLen
       );
       if (!geometry) return null;
       break;
@@ -641,6 +675,7 @@ export function buildPrimitive(
     }
     case "revolve": {
       // Axis = body +Z; section pose/transform relative to body; plane must ∥ Z.
+      // angle=0 is degenerate (builder returns null).
       geometry = buildRevolveGeometry(
         param(params, "section"),
         num(param(params, "angle"), 360),
@@ -665,9 +700,11 @@ export function buildPrimitive(
       break;
     }
     case "pipe": {
+      const outerR = num(param(params, "radius"), 1);
+      if (!isPositive(outerR)) return null;
       const inner = param(params, "innerRadius");
       geometry = buildPipeGeometry(
-        num(param(params, "radius"), 1),
+        outerR,
         inner === undefined ? undefined : num(inner, 0),
         param(params, "path"),
         param(params, "outerCorner"),

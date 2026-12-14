@@ -1177,7 +1177,9 @@ export function buildPipeGeometry(
   innerCornerRadiusRaw?: Value | undefined,
   miterLimitRaw?: Value | undefined
 ): THREE.BufferGeometry | null {
-  const R = Math.max(radius, 1e-6);
+  // Spec §3.2.2: radius must be positive (callers should skip ≤ 0).
+  if (!(radius > 0) || !Number.isFinite(radius)) return null;
+  const R = radius;
   const rawPts = pathToPoints(pathVal);
   if (rawPts.length < 2) return null;
 

@@ -92,9 +92,11 @@ export function buildPyramidGeometry(
   lengthVec: THREE.Vector3,
   widthVec: THREE.Vector3
 ): THREE.BufferGeometry | null {
-  const L = Math.max(length, 1e-6);
-  const W = Math.max(width, 1e-6);
-  const H = Math.max(height, 1e-6);
+  // Spec §3.2.2: length-class attrs must be positive (top* may be 0 = apex).
+  if (!(length > 0) || !(width > 0) || !(height > 0)) return null;
+  const L = length;
+  const W = width;
+  const H = height;
   const tL = Math.max(topLength, 0);
   const tW = Math.max(topWidth, 0);
   const { x, y, z } = orthonormalFrame(lengthVec, widthVec);
@@ -146,8 +148,9 @@ export function buildPrismGeometry(
   height: number
 ): THREE.BufferGeometry | null {
   const n = Math.trunc(sides);
-  if (n < 3 || !(radius > 0)) return null;
-  const h = Math.max(height, 1e-6);
+  // Spec §3.2.2: radius and height must be positive.
+  if (n < 3 || !(radius > 0) || !(height > 0)) return null;
+  const h = height;
   const pts: THREE.Vector3[] = [];
   for (let i = 0; i < n; i++) {
     const th = (2 * Math.PI * i) / n;
@@ -198,6 +201,8 @@ function revolveOneProfile(
   const axisOrigin = REVOLVE_ORIGIN;
 
   const angle = THREE.MathUtils.clamp(angleDeg, 0, 360);
+  // |angle| = 0 is degenerate (same policy as arc): skip, do not emit a flat profile.
+  if (!(angle > 1e-9)) return null;
   const full = angle >= 360 - 1e-3;
   const segs = Math.max(32, Math.ceil(96 * (angle / 360)));
   // Positive angle = CCW about +Z (right-hand rule).
@@ -697,7 +702,9 @@ export function buildExtrudeGeometry(
   if (dir.lengthSq() < 1e-12) dir.set(0, 0, 1);
   else dir.normalize();
 
-  const h = Math.max(length, 1e-6);
+  // Spec §3.2.2: length-class attrs must be positive (do not clamp 0 → ε).
+  if (!(length > 0) || !Number.isFinite(length)) return null;
+  const h = length;
   let merged: THREE.BufferGeometry | null = null;
   for (const poly of polys) {
     const part = extrudeOneRing(poly.points, poly.edgeGroups, dir, h);
