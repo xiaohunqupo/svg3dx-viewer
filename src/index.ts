@@ -40,19 +40,36 @@ export type { ParamDesc } from "./params.js";
 export type { CreateViewerOptions, LoadPhase } from "./createViewer.js";
 export type { Svg3dxPickData } from "./pick.js";
 export type { DisplayModeState } from "./DisplayModeBar.js";
+export {
+  normalizePixelRatioLevel,
+} from "./SettingsBar.js";
 export type {
   AntialiasLevel,
   AnisotropyLevel,
+  PixelRatioLevel,
   QualityPreset,
   ViewerUiState,
 } from "./SettingsBar.js";
 export {
+  VIEWER_UI_STORAGE_KEY,
+  loadPersistedViewerUi,
+  persistedViewerUiFromState,
+  savePersistedViewerUi,
+} from "./viewerUiPersistence.js";
+export type { PersistedViewerUi } from "./viewerUiPersistence.js";
+export {
   classifyGpuTier,
   clampAnisotropy,
   detectGpuQuality,
+  maxPixelRatioForAntialias,
+  probeGpuQuality,
   resolveQualityPreset,
 } from "./gpuQuality.js";
-export type { GpuTier, GpuQualityProfile } from "./gpuQuality.js";
+export type {
+  GpuTier,
+  GpuQualityProfile,
+  QualityResolved,
+} from "./gpuQuality.js";
 export type { FitCameraOptions, FitPose, SceneBuildHooks } from "./scene.js";
 export type { ViewerLocale, ChromeStrings } from "./chromeLocale.js";
 

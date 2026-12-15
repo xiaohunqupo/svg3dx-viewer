@@ -34,6 +34,7 @@ import { ParamsBar, type ParamRowState } from "./ParamsBar.js";
 import { DisplayModeBar, type DisplayModeState } from "./DisplayModeBar.js";
 import {
   SettingsBar,
+  normalizePixelRatioLevel,
   type AntialiasLevel,
   type AnisotropyLevel,
   type QualityPreset,
@@ -42,9 +43,15 @@ import {
 import {
   clampAnisotropy,
   detectGpuQuality,
+  maxPixelRatioForAntialias,
+  probeGpuQuality,
   resolveQualityPreset,
   type GpuQualityProfile,
 } from "./gpuQuality.js";
+import {
+  loadPersistedViewerUi,
+  savePersistedViewerUi,
+} from "./viewerUiPersistence.js";
 import { ensureChromeStyles, VIEWER_ROOT_CLASS } from "./chromeStyles.js";
 import {
   detectViewerLocale,
@@ -205,7 +212,8 @@ export interface CreateViewerOptions {
   operationHints?: boolean;
   /**
    * Quality preset that picks MSAA + anisotropy from GPU tier.
-   * Default `auto`. Explicit `antialias` / `anisotropy` override the resolved values.
+   * Default `auto` (or last persisted value when `persistUiState` is on).
+   * Explicit `antialias` / `anisotropy` override the resolved values.
    */
   quality?: QualityPreset;
   /**
@@ -218,6 +226,12 @@ export interface CreateViewerOptions {
    * Default comes from `quality` (auto → GPU tier). 1 disables anisotropy.
    */
   anisotropy?: AnisotropyLevel;
+  /**
+   * Remember quality / AA / AF / PR / IBL in `localStorage` so Browse → Edit
+   * remounts keep the same display settings. Default true. Host `quality` /
+   * `antialias` / `anisotropy` still win over the saved snapshot.
+   */
+  persistUiState?: boolean;
   /**
    * Base URL for resolving relative `s3dx:gltf` hrefs (and future assets).
    * Defaults to `window.location.href` when unset.
@@ -324,6 +338,16 @@ export class EmbedViewer {
   private antialias: AntialiasLevel = 4;
   private anisotropy: AnisotropyLevel = 8;
   private maxAnisotropy = 16;
+  private maxPixelRatio = 2;
+  private useEnvironment = true;
+  /** Mirror quality knobs to localStorage across viewer remounts. */
+  private persistUiState = true;
+  private envMap: THREE.Texture | null = null;
+  /** Intensities tuned so dielectrics stay readable when IBL is off. */
+  private hemiLight: THREE.HemisphereLight | null = null;
+  private ambientLight: THREE.AmbientLight | null = null;
+  private keyLight: THREE.DirectionalLight | null = null;
+  private fillLight: THREE.DirectionalLight | null = null;
   private gpuProfile: GpuQualityProfile | null = null;
   private locale: ViewerLocale;
   private viewHelperClickEnabled = true;
@@ -482,8 +506,75 @@ export class EmbedViewer {
       const dist = 10;
       this.camera.position.set(eye.x * dist, eye.y * dist, eye.z * dist);
     }
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    // Probe before context creation — canvas MSAA is immutable after getContext.
+    this.persistUiState = options.persistUiState !== false;
+    this.gpuProfile = probeGpuQuality();
+    this.maxAnisotropy = this.gpuProfile.maxAnisotropy;
+    const persisted =
+      this.persistUiState &&
+      options.quality === undefined &&
+      options.antialias === undefined &&
+      options.anisotropy === undefined
+        ? loadPersistedViewerUi()
+        : null;
+    this.quality = this.normalizeQuality(
+      options.quality ?? persisted?.quality ?? "auto"
+    );
+    const resolved = resolveQualityPreset(
+      this.quality === "custom" ? "auto" : this.quality,
+      this.gpuProfile
+    );
+    if (this.quality === "custom" && persisted) {
+      this.antialias = this.normalizeAntialias(persisted.antialias);
+      this.anisotropy = this.normalizeAnisotropy(persisted.anisotropy);
+      this.maxPixelRatio = normalizePixelRatioLevel(persisted.pixelRatio);
+      this.useEnvironment = persisted.environment;
+    } else {
+      this.antialias = this.normalizeAntialias(
+        options.antialias ?? resolved.antialias
+      );
+      this.anisotropy = this.normalizeAnisotropy(
+        options.anisotropy ?? resolved.anisotropy
+      );
+      this.maxPixelRatio =
+        this.quality === "custom"
+          ? maxPixelRatioForAntialias(this.antialias)
+          : resolved.maxPixelRatio;
+      this.useEnvironment =
+        this.quality === "custom" ? true : resolved.environment;
+    }
+    // Explicit AA/AF overrides leave the named preset without rewriting PR/IBL.
+    if (
+      this.quality !== "custom" &&
+      ((options.antialias !== undefined &&
+        this.antialias !== resolved.antialias) ||
+        (options.anisotropy !== undefined &&
+          this.anisotropy !== resolved.anisotropy))
+    ) {
+      this.quality = "custom";
+    }
+
+    // Scene AA is composer RT MSAA (see applyAntialiasSamples). Canvas MSAA
+    // does not apply through EffectComposer and would only cost fill-rate.
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: false,
+      powerPreference:
+        this.gpuProfile.tier === "low" ? "low-power" : "high-performance",
+    });
+    // Refine from the live Three context; re-resolve named presets so probe vs
+    // detect tier/anisotropy skew cannot leave knobs that later flip to custom.
+    this.gpuProfile = detectGpuQuality(this.renderer);
+    this.maxAnisotropy = this.gpuProfile.maxAnisotropy;
+    if (this.quality !== "custom") {
+      const live = resolveQualityPreset(this.quality, this.gpuProfile);
+      this.antialias = live.antialias;
+      this.anisotropy = live.anisotropy;
+      this.maxPixelRatio = live.maxPixelRatio;
+      this.useEnvironment = live.environment;
+    } else {
+      this.anisotropy = this.normalizeAnisotropy(this.anisotropy);
+    }
+    this.applyPixelRatioCap(this.maxPixelRatio);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     // Keep CSS size = container; buffer size may be larger via pixelRatio.
     // Without this, setSize(w,h,false) leaves canvas layout at bitmap size (w*pr)
@@ -557,31 +648,6 @@ export class EmbedViewer {
     this.viewHelper.setLabels("X", "Y", "Z");
     this.viewHelper.adaptToBackground(this.scene.background as THREE.Color);
 
-    this.gpuProfile = detectGpuQuality(this.renderer);
-    this.maxAnisotropy = this.gpuProfile.maxAnisotropy;
-    this.quality = this.normalizeQuality(options.quality ?? "auto");
-    // `custom` has no table row — fall back to auto tier for initial AA/AF.
-    const resolved = resolveQualityPreset(
-      this.quality === "custom" ? "auto" : this.quality,
-      this.gpuProfile
-    );
-    this.antialias = this.normalizeAntialias(
-      options.antialias ?? resolved.antialias
-    );
-    this.anisotropy = this.normalizeAnisotropy(
-      options.anisotropy ?? resolved.anisotropy
-    );
-    // Only mark custom when an explicit override actually differs from the preset.
-    if (
-      this.quality !== "custom" &&
-      ((options.antialias !== undefined &&
-        this.antialias !== resolved.antialias) ||
-        (options.anisotropy !== undefined &&
-          this.anisotropy !== resolved.anisotropy))
-    ) {
-      this.quality = "custom";
-    }
-
     // Selection outline — same stack as three.js `webgl_postprocessing_outline`.
     // MSAA on composer RTs (renderer.antialias alone does not apply through EffectComposer).
     const size = this.renderer.getSize(new THREE.Vector2());
@@ -607,8 +673,7 @@ export class EmbedViewer {
       this.camera
     );
     this.outlinePass.pulsePeriod = 0;
-    // Idle scenes have no selection — keep the pass off so EffectComposer can
-    // be skipped entirely (see paint / needsComposer).
+    // Idle scenes have no selection — skip the expensive outline subpasses.
     this.outlinePass.enabled = false;
     this.syncSelectionOutline();
     this.composer.addPass(this.outlinePass);
@@ -676,21 +741,20 @@ export class EmbedViewer {
       this.renderer.domElement.addEventListener("pointerup", this.onPointerUp);
     }
 
-    // PBR (esp. metalness>0) needs an environment; without it metals look near-black
-    // and even white dielectrics read as dull gray under sparse lights.
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
-
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0xb0b8c0, 0.65));
-    this.scene.add(new THREE.AmbientLight(0xffffff, 0.35));
-    const key = new THREE.DirectionalLight(0xffffff, 1.15);
+    // Classic lights always on; RoomEnvironment IBL is opt-in (expensive per-pixel
+    // on MeshPhysicalMaterial). syncEnvironment boosts these when IBL is off.
+    this.hemiLight = new THREE.HemisphereLight(0xffffff, 0xb0b8c0, 0.65);
+    this.ambientLight = new THREE.AmbientLight(0xffffff, 0.35);
+    this.keyLight = new THREE.DirectionalLight(0xffffff, 1.15);
     // Key light from the default eye side (same iso as fitCamera)
-    key.position.copy(DEFAULT_EYE_OFFSET).multiplyScalar(4);
-    this.scene.add(key);
-    const fill = new THREE.DirectionalLight(0xffffff, 0.35);
-    fill.position.set(-DEFAULT_EYE_OFFSET.x, -DEFAULT_EYE_OFFSET.y, DEFAULT_EYE_OFFSET.z).normalize().multiplyScalar(4);
-    this.scene.add(fill);
+    this.keyLight.position.copy(DEFAULT_EYE_OFFSET).multiplyScalar(4);
+    this.fillLight = new THREE.DirectionalLight(0xffffff, 0.35);
+    this.fillLight.position
+      .set(-DEFAULT_EYE_OFFSET.x, -DEFAULT_EYE_OFFSET.y, DEFAULT_EYE_OFFSET.z)
+      .normalize()
+      .multiplyScalar(4);
+    this.scene.add(this.hemiLight, this.ambientLight, this.keyLight, this.fillLight);
+    this.syncEnvironment();
 
     const wantPlane =
       (options.planeHelper ?? options.gridHelper) !== false;
@@ -855,6 +919,8 @@ export class EmbedViewer {
             quality: this.quality,
             antialias: this.antialias,
             anisotropy: this.anisotropy,
+            environment: this.useEnvironment,
+            pixelRatio: normalizePixelRatioLevel(this.maxPixelRatio),
             kernel: this.displayModes.kernel,
             svg3dx: this.displayModes.svg3dx,
           },
@@ -1617,6 +1683,8 @@ export class EmbedViewer {
       quality: this.quality,
       antialias: this.antialias,
       anisotropy: this.anisotropy,
+      environment: this.useEnvironment,
+      pixelRatio: normalizePixelRatioLevel(this.maxPixelRatio),
       kernel: this.displayModes.kernel,
       svg3dx: this.displayModes.svg3dx,
     };
@@ -1695,24 +1763,32 @@ export class EmbedViewer {
     const qualityChanged = quality !== this.quality;
     let nextAa = this.normalizeAntialias(state.antialias);
     let nextAf = this.normalizeAnisotropy(state.anisotropy);
+    let nextPr = normalizePixelRatioLevel(state.pixelRatio);
+    let nextEnv = !!state.environment;
 
-    // Named presets drive AA/AF; hand-editing either flips quality to custom.
-    // Resolve *before* aaChanged/afChanged so preset switches actually apply.
+    // Named presets drive AA/AF/PR/IBL together. Hand-editing any one flips to
+    // custom but must not rewrite the other knobs (esp. IBL ↔ antialias).
     if (qualityChanged && quality !== "custom" && this.gpuProfile) {
       const resolved = resolveQualityPreset(quality, this.gpuProfile);
       nextAa = resolved.antialias;
       nextAf = resolved.anisotropy;
+      nextPr = normalizePixelRatioLevel(resolved.maxPixelRatio);
+      nextEnv = resolved.environment;
     } else if (
       !qualityChanged &&
-      (nextAa !== this.antialias || nextAf !== this.anisotropy) &&
-      quality !== "custom"
+      quality !== "custom" &&
+      (nextAa !== this.antialias ||
+        nextAf !== this.anisotropy ||
+        nextPr !== normalizePixelRatioLevel(this.maxPixelRatio) ||
+        nextEnv !== this.useEnvironment)
     ) {
-      // Host API tweaked AA/AF while still on auto/low/medium/high.
       quality = "custom";
     }
 
     const aaChanged = nextAa !== this.antialias;
     const afChanged = nextAf !== this.anisotropy;
+    const prChanged = nextPr !== this.maxPixelRatio;
+    const envChanged = nextEnv !== this.useEnvironment;
     this.quality = quality;
 
     // Apply AF before AA resize so the following paint samples new anisotropy.
@@ -1727,12 +1803,25 @@ export class EmbedViewer {
       this.applyAntialiasSamples(nextAa);
     }
 
-    if (qualityChanged || aaChanged || afChanged) {
+    this.maxPixelRatio = nextPr;
+    if (prChanged) {
+      this.applyPixelRatioCap(nextPr);
+    }
+
+    this.useEnvironment = nextEnv;
+    if (envChanged) {
+      this.syncEnvironment();
+    }
+
+    if (qualityChanged || aaChanged || afChanged || prChanged || envChanged) {
       this.settingsBar?.setState({
         quality: this.quality,
         antialias: this.antialias,
         anisotropy: this.anisotropy,
+        pixelRatio: normalizePixelRatioLevel(this.maxPixelRatio),
+        environment: this.useEnvironment,
       });
+      this.writePersistedUi();
     }
 
     const modesChanged =
@@ -1759,6 +1848,18 @@ export class EmbedViewer {
     return "auto";
   }
 
+  /** Persist quality knobs so the next EmbedViewer remount restores them. */
+  private writePersistedUi(): void {
+    if (!this.persistUiState) return;
+    savePersistedViewerUi({
+      quality: this.quality,
+      antialias: this.antialias,
+      anisotropy: this.anisotropy,
+      environment: this.useEnvironment,
+      pixelRatio: normalizePixelRatioLevel(this.maxPixelRatio),
+    });
+  }
+
   private normalizeAntialias(level: number): AntialiasLevel {
     if (level === 2 || level === 4 || level === 8) return level;
     return 0;
@@ -1769,22 +1870,66 @@ export class EmbedViewer {
   }
 
   private applyAntialiasSamples(samples: AntialiasLevel): void {
-    // Three.js RenderTarget.setSize() only dispose()s when width/height change.
-    // Updating `samples` alone leaves the old multisample renderbuffers alive —
-    // so 2x vs 8x looked identical until the canvas was resized.
-    for (const rt of [
-      this.composer.renderTarget1,
-      this.composer.renderTarget2,
-    ]) {
-      if (!rt) continue;
-      rt.samples = samples;
-      rt.dispose();
-    }
+    // Mutating `rt.samples` + dispose/setSize is unreliable across three.js /
+    // ANGLE — rebuild both composer targets via reset() so 0/2/4/8 actually differ.
+    // Canvas MSAA is fixed at context creation; runtime AA is composer RT MSAA only.
     const w = this.canvasWrap.clientWidth || 1;
     const h = this.canvasWrap.clientHeight || 1;
     const pr = this.renderer.getPixelRatio();
+    const rw = Math.max(1, Math.floor(w * pr));
+    const rh = Math.max(1, Math.floor(h * pr));
+    const rt = new THREE.WebGLRenderTarget(rw, rh, {
+      type: THREE.HalfFloatType,
+      samples,
+    });
+    rt.texture.name = "EffectComposer.rt1";
+    this.composer.reset(rt);
     this.composer.setPixelRatio(pr);
     this.composer.setSize(w, h);
+  }
+
+  /** Cap drawing-buffer resolution (biggest lever for orbit fill-rate on HiDPI). */
+  private applyPixelRatioCap(cap: number): void {
+    const pr = Math.min(
+      typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
+      Math.max(1, cap)
+    );
+    this.renderer.setPixelRatio(pr);
+    const w = this.canvasWrap?.clientWidth || 1;
+    const h = this.canvasWrap?.clientHeight || 1;
+    this.renderer.setSize(w, h, false);
+    if (this.composer) {
+      this.composer.setPixelRatio(pr);
+      this.composer.setSize(w, h);
+    }
+  }
+
+  /**
+   * Toggle RoomEnvironment IBL. Metals need it; low-tier orbit pays too much
+   * per fragment with MeshPhysicalMaterial + env map. Without IBL, lift the
+   * classic lights so dielectrics do not read muddy-dark.
+   */
+  private syncEnvironment(): void {
+    if (this.useEnvironment) {
+      if (!this.envMap) {
+        const pmrem = new THREE.PMREMGenerator(this.renderer);
+        this.envMap = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+        pmrem.dispose();
+      }
+      this.scene.environment = this.envMap;
+      if (this.hemiLight) this.hemiLight.intensity = 0.65;
+      if (this.ambientLight) this.ambientLight.intensity = 0.35;
+      if (this.keyLight) this.keyLight.intensity = 1.15;
+      if (this.fillLight) this.fillLight.intensity = 0.35;
+      return;
+    }
+    this.scene.environment = null;
+    // IBL usually carries most of the fill on MeshPhysicalMaterial; without it
+    // classic lights need a large lift (≈2.5–3× the with-IBL baselines).
+    if (this.hemiLight) this.hemiLight.intensity = 1.85;
+    if (this.ambientLight) this.ambientLight.intensity = 0.95;
+    if (this.keyLight) this.keyLight.intensity = 1.9;
+    if (this.fillLight) this.fillLight.intensity = 0.9;
   }
 
   /**
@@ -2494,36 +2639,19 @@ export class EmbedViewer {
     this.paint();
   }
 
-  /**
-   * True when the frame needs EffectComposer (MSAA RTs + Outline / DoF / grain).
-   * Orbit without selection should avoid this — HalfFloat MSAA resolve dominates cost.
-   */
-  private needsComposer(): boolean {
-    return (
-      this.bokehPass.enabled ||
-      this.filmGrainPass.enabled ||
-      this.outlinePass.selectedObjects.length > 0
-    );
-  }
-
   private paint(): void {
     // Ensure full-canvas viewport after ViewHelper (or any pass) may have changed it.
     const el = this.renderer.domElement;
     this.renderer.setViewport(0, 0, el.clientWidth || 1, el.clientHeight || 1);
     this.renderer.setScissorTest(false);
-    if (this.needsComposer()) {
-      if (this.filmGrainPass.enabled) {
-        this.filmGrainPass.uniforms["time"].value =
-          (performance.now() % 100000) * 0.001;
-      }
-      this.composer.render();
-    } else {
-      // Direct draw: uses the canvas MSAA from WebGLRenderer({ antialias: true }),
-      // skipping HalfFloat composer targets + OutputPass blit.
-      this.renderer.setRenderTarget(null);
-      this.renderer.clear();
-      this.renderer.render(this.scene, this.camera);
+    // Always EffectComposer → OutputPass. Direct canvas draws blend transparent
+    // materials in sRGB (look darker); composer RTs blend in linear then convert.
+    // AA off still uses this path with samples:0 so opacity matches 2x/4x/8x.
+    if (this.filmGrainPass.enabled) {
+      this.filmGrainPass.uniforms["time"].value =
+        (performance.now() % 100000) * 0.001;
     }
+    this.composer.render();
     // Overlay gizmos: after outline so they never enter OutlinePass depth/edges.
     if (this.overlayScenes.length) {
       const prevAutoClear = this.renderer.autoClear;
@@ -2835,8 +2963,9 @@ export class EmbedViewer {
     this.leftChrome?.remove();
     this.rightChrome?.remove();
     this.paramPanel?.dispose();
-    this.scene.environment?.dispose();
     this.scene.environment = null;
+    this.envMap?.dispose();
+    this.envMap = null;
     this.renderer.dispose();
     this.kernelHost.replaceChildren();
     this.stage.remove();

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Persist display quality (画质 / AA / AF / PR / IBL) in `localStorage` so Browse → Edit remounts keep「高」etc. instead of resetting; re-resolve named presets after live GPU detect so probe/detect skew does not demote to「自定义」; ignore hover-wheel on quality selects.
 - Skip solids with non-positive length / diameter / radius / height (spec §3.2.2); no longer clamp zero cylinder / extrude length to a tiny mesh. Also skip `angle="0"` on sector-cylinder / torus / revolve. Cone `topDiameter="0"` tip remains allowed.
 
 ## [0.2.15] - 2026-12-12

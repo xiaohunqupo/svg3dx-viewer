@@ -12,6 +12,9 @@ export type AntialiasLevel = 0 | 2 | 4 | 8;
 /** Texture anisotropic filtering; 1 = off. */
 export type AnisotropyLevel = 1 | 2 | 4 | 8 | 16;
 
+/** Cap for `renderer.setPixelRatio` (vs CSS size). */
+export type PixelRatioLevel = 1 | 1.25 | 1.5 | 2;
+
 export type { QualityPreset };
 
 export interface ViewerUiState {
@@ -24,13 +27,17 @@ export interface ViewerUiState {
   /** Show first-person control key legend while walking (default on). */
   operationHints: boolean;
   /**
-   * GPU quality preset. `auto` / low / medium / high set AA+AF together;
-   * editing AA or AF switches this to `custom`.
+   * GPU quality preset. `auto` / low / medium / high set AA+AF+PR+IBL together;
+   * editing any of those switches this to `custom`.
    */
   quality: QualityPreset;
   antialias: AntialiasLevel;
   /** Texture filtering for oblique / high-frequency maps (1 = off). */
   anisotropy: AnisotropyLevel;
+  /** RoomEnvironment IBL (independent of antialias). */
+  environment: boolean;
+  /** Drawing-buffer scale; lower = less fill-rate on HiDPI. */
+  pixelRatio: PixelRatioLevel;
   /** Browser-native SVG pane (plain SVG only). */
   kernel: boolean;
   /** Three.js canvas (plain SVG only). */
@@ -51,6 +58,7 @@ export interface SettingsBarOptions {
 
 const AA_LEVELS: AntialiasLevel[] = [0, 2, 4, 8];
 const AF_LEVELS: AnisotropyLevel[] = [1, 2, 4, 8, 16];
+const PR_LEVELS: PixelRatioLevel[] = [1, 1.25, 1.5, 2];
 const QUALITY_PRESETS: QualityPreset[] = [
   "auto",
   "low",
@@ -58,6 +66,25 @@ const QUALITY_PRESETS: QualityPreset[] = [
   "high",
   "custom",
 ];
+
+/** Snap a raw scale to the settings menu levels. */
+export function normalizePixelRatioLevel(n: number): PixelRatioLevel {
+  if (n <= 1) return 1;
+  if (n <= 1.25) return 1.25;
+  if (n <= 1.5) return 1.5;
+  return 2;
+}
+
+/** Stop hover-wheel from changing a focused/hovered select value. */
+function suppressSelectWheel(select: HTMLSelectElement): void {
+  select.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+    },
+    { passive: false }
+  );
+}
 
 /**
  * Top-right gear menu for overlay / helper / antialias visibility.
@@ -168,6 +195,8 @@ export class SettingsBar {
     this.appendQuality();
     this.appendAntialias();
     this.appendAnisotropy();
+    this.appendPixelRatio();
+    this.appendToggle("environment", "environment");
     this.displayModeSection = document.createElement("div");
     this.displayModeSection.style.cssText =
       "display:none;flex-direction:column;gap:2px;";
@@ -310,6 +339,18 @@ export class SettingsBar {
         opt.textContent = n <= 1 ? s.anisotropyOff : s.anisotropyNx(n);
       }
     }
+    const prLabel = this.panel.querySelector(
+      ".svg3dx-settings-bar__pr-label"
+    ) as HTMLElement | null;
+    if (prLabel) prLabel.textContent = s.pixelRatio;
+    const prSelect = this.rows.get("pixelRatio") as HTMLSelectElement | undefined;
+    if (prSelect) {
+      for (const opt of Array.from(prSelect.options)) {
+        const n = Number(opt.value);
+        opt.textContent = s.pixelRatioNx(n);
+      }
+    }
+    this.labelFor("environment").textContent = s.environment;
   }
 
   private labelFor(key: string): HTMLElement {
@@ -335,6 +376,7 @@ export class SettingsBar {
       if (this.suppress) return;
       this.state = { ...this.state, [key]: input.checked };
       if (key === "settingsButton") this.syncButtonVisibility();
+      if (key === "environment") this.markQualityCustom();
       this.emit();
     });
 
@@ -374,6 +416,9 @@ export class SettingsBar {
       this.state.quality = QUALITY_PRESETS.includes(v) ? v : "auto";
       this.emit();
     });
+    // Hover-wheel on <select> changes value in some browsers and would flip
+    // quality to custom via AA/AF/PR handlers — block accidental scrolls.
+    suppressSelectWheel(select);
 
     row.append(span, select);
     this.panel.appendChild(row);
@@ -405,6 +450,7 @@ export class SettingsBar {
       this.markQualityCustom();
       this.emit();
     });
+    suppressSelectWheel(select);
 
     row.append(span, select);
     this.panel.appendChild(row);
@@ -440,13 +486,47 @@ export class SettingsBar {
       this.markQualityCustom();
       this.emit();
     });
+    suppressSelectWheel(select);
 
     row.append(span, select);
     this.panel.appendChild(row);
     this.rows.set("anisotropy", select);
   }
 
-  /** Hand-tuning AA/AF leaves the named GPU preset. */
+  private appendPixelRatio(): void {
+    const row = document.createElement("label");
+    row.className = "svg3dx-settings-bar__row";
+    row.style.cssText =
+      "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 10px;cursor:pointer;white-space:nowrap;";
+
+    const span = document.createElement("span");
+    span.className = "svg3dx-settings-bar__pr-label";
+
+    const select = document.createElement("select");
+    select.style.cssText = "max-width:5.5rem;padding:1px 4px;";
+    for (const level of PR_LEVELS) {
+      const opt = document.createElement("option");
+      opt.value = String(level);
+      opt.textContent = String(level);
+      select.appendChild(opt);
+    }
+    const initial = normalizePixelRatioLevel(this.state.pixelRatio);
+    this.state.pixelRatio = initial;
+    select.value = String(initial);
+    select.addEventListener("change", () => {
+      if (this.suppress) return;
+      this.state.pixelRatio = normalizePixelRatioLevel(Number(select.value));
+      this.markQualityCustom();
+      this.emit();
+    });
+    suppressSelectWheel(select);
+
+    row.append(span, select);
+    this.panel.appendChild(row);
+    this.rows.set("pixelRatio", select);
+  }
+
+  /** Hand-tuning AA / AF / PR / IBL leaves the named GPU preset. */
   private markQualityCustom(): void {
     if (this.state.quality === "custom") return;
     this.state.quality = "custom";

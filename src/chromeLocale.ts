@@ -36,6 +36,11 @@ export interface ChromeStrings {
   anisotropy: string;
   anisotropyOff: string;
   anisotropyNx: (n: number) => string;
+  /** RoomEnvironment IBL for MeshPhysicalMaterial. */
+  environment: string;
+  /** Drawing-buffer scale vs CSS size (1 = native CSS pixels). */
+  pixelRatio: string;
+  pixelRatioNx: (n: number) => string;
   /** First-person walk hint strip (hold RMB). */
   walkGravity: string;
   walkFly: string;
@@ -83,6 +88,9 @@ const ZH: ChromeStrings = {
   anisotropy: "各向异性",
   anisotropyOff: "关",
   anisotropyNx: (n) => `${n}x`,
+  environment: "环境光照",
+  pixelRatio: "分辨率",
+  pixelRatioNx: (n) => `${n}x`,
   walkGravity: "重力",
   walkFly: "飞行",
   walkForward: "前进",
@@ -129,6 +137,9 @@ const EN: ChromeStrings = {
   anisotropy: "Anisotropy",
   anisotropyOff: "Off",
   anisotropyNx: (n) => `${n}x`,
+  environment: "Environment light",
+  pixelRatio: "Resolution",
+  pixelRatioNx: (n) => `${n}x`,
   walkGravity: "Gravity",
   walkFly: "Fly",
   walkForward: "Forward",

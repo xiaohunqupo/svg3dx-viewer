@@ -6,7 +6,7 @@ export type GpuTier = "low" | "medium" | "high";
 
 /**
  * Settings preset; `auto` picks a tier from the active GPU.
- * `custom` means the user overrode antialias / anisotropy by hand.
+ * `custom` means the user overrode AA / AF / pixel ratio / IBL by hand.
  */
 export type QualityPreset = "auto" | "low" | "medium" | "high" | "custom";
 
@@ -19,13 +19,29 @@ export interface GpuQualityProfile {
   renderer: string;
 }
 
+export type QualityResolved = {
+  antialias: AntialiasLevel;
+  anisotropy: AnisotropyLevel;
+  tier: GpuTier;
+  /** Cap for `renderer.setPixelRatio` (fill-rate lever on HiDPI). */
+  maxPixelRatio: number;
+  /** RoomEnvironment IBL — expensive per-fragment; off on low. */
+  environment: boolean;
+};
+
 const PRESET_TABLE: Record<
   GpuTier,
-  { antialias: AntialiasLevel; anisotropy: AnisotropyLevel }
+  {
+    antialias: AntialiasLevel;
+    anisotropy: AnisotropyLevel;
+    maxPixelRatio: number;
+    environment: boolean;
+  }
 > = {
-  low: { antialias: 0, anisotropy: 1 },
-  medium: { antialias: 4, anisotropy: 8 },
-  high: { antialias: 8, anisotropy: 16 },
+  // Orbit of a single mesh must stay light on iGPU / mobile: 1× buffer, no MSAA, no IBL.
+  low: { antialias: 0, anisotropy: 1, maxPixelRatio: 1, environment: false },
+  medium: { antialias: 4, anisotropy: 8, maxPixelRatio: 1.5, environment: true },
+  high: { antialias: 8, anisotropy: 16, maxPixelRatio: 2, environment: true },
 };
 
 /** Clamp to 1|2|4|8|16 and the GPU's max anisotropy. */
@@ -119,16 +135,26 @@ export function classifyGpuTier(
   return "medium";
 }
 
-/** Probe an existing Three.js renderer for a quality profile. */
-export function detectGpuQuality(renderer: WebGLRenderer): GpuQualityProfile {
-  const gl = renderer.getContext() as WebGLRenderingContext | WebGL2RenderingContext;
+function profileFromGl(
+  gl: WebGLRenderingContext | WebGL2RenderingContext,
+  maxAnisotropyHint?: number
+): GpuQualityProfile {
+  const anisoExt =
+    gl.getExtension("EXT_texture_filter_anisotropic") ||
+    gl.getExtension("WEBKIT_EXT_texture_filter_anisotropic");
   const maxAnisotropy = Math.max(
     1,
-    Math.floor(renderer.capabilities.getMaxAnisotropy()) || 1
+    Math.floor(
+      maxAnisotropyHint ??
+        (anisoExt
+          ? gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT)
+          : 1) ??
+        1
+    )
   );
   const maxTextureSize = Math.max(
     0,
-    Math.floor(renderer.capabilities.maxTextureSize) || 0
+    Math.floor(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 0
   );
   const rendererName = readRendererName(gl);
   const tier = classifyGpuTier(rendererName, {
@@ -146,11 +172,54 @@ export function detectGpuQuality(renderer: WebGLRenderer): GpuQualityProfile {
   };
 }
 
-/** Resolve a named preset into concrete AA / AF levels. `custom` is not resolved. */
+/**
+ * Probe GPU before creating the Three.js renderer so canvas MSAA / power
+ * preference can match the tier (antialias is a context-creation flag).
+ */
+export function probeGpuQuality(): GpuQualityProfile {
+  if (typeof document === "undefined") {
+    return {
+      tier: "medium",
+      antialias: 4,
+      anisotropy: 8,
+      maxAnisotropy: 16,
+      renderer: "",
+    };
+  }
+  const canvas = document.createElement("canvas");
+  const gl = (canvas.getContext("webgl2", { antialias: false }) ||
+    canvas.getContext("webgl", { antialias: false })) as
+    | WebGLRenderingContext
+    | WebGL2RenderingContext
+    | null;
+  if (!gl) {
+    return {
+      tier: "low",
+      antialias: 0,
+      anisotropy: 1,
+      maxAnisotropy: 1,
+      renderer: "",
+    };
+  }
+  const profile = profileFromGl(gl);
+  gl.getExtension("WEBGL_lose_context")?.loseContext();
+  return profile;
+}
+
+/** Probe an existing Three.js renderer for a quality profile. */
+export function detectGpuQuality(renderer: WebGLRenderer): GpuQualityProfile {
+  const gl = renderer.getContext() as WebGLRenderingContext | WebGL2RenderingContext;
+  return profileFromGl(
+    gl,
+    renderer.capabilities.getMaxAnisotropy()
+  );
+}
+
+/** Resolve a named preset into concrete draw settings. `custom` is not resolved. */
 export function resolveQualityPreset(
   preset: Exclude<QualityPreset, "custom">,
   profile: GpuQualityProfile
-): { antialias: AntialiasLevel; anisotropy: AnisotropyLevel; tier: GpuTier } {
+): QualityResolved {
   const tier: GpuTier =
     preset === "auto" ? profile.tier : (preset as GpuTier);
   const base = PRESET_TABLE[tier];
@@ -158,5 +227,18 @@ export function resolveQualityPreset(
     tier,
     antialias: base.antialias,
     anisotropy: clampAnisotropy(base.anisotropy, profile.maxAnisotropy),
+    maxPixelRatio: base.maxPixelRatio,
+    environment: base.environment,
   };
+}
+
+/**
+ * Fallback pixel-ratio when `quality: "custom"` is set at construct time
+ * without an explicit `pixelRatio`. Runtime custom edits use the PR control.
+ */
+export function maxPixelRatioForAntialias(antialias: AntialiasLevel): number {
+  if (antialias <= 0) return 1;
+  if (antialias <= 2) return 1.25;
+  if (antialias <= 4) return 1.5;
+  return 2;
 }
