@@ -23,7 +23,7 @@ const PRESET_TABLE: Record<
   GpuTier,
   { antialias: AntialiasLevel; anisotropy: AnisotropyLevel }
 > = {
-  low: { antialias: 2, anisotropy: 4 },
+  low: { antialias: 0, anisotropy: 1 },
   medium: { antialias: 4, anisotropy: 8 },
   high: { antialias: 8, anisotropy: 16 },
 };

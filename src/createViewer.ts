@@ -607,6 +607,9 @@ export class EmbedViewer {
       this.camera
     );
     this.outlinePass.pulsePeriod = 0;
+    // Idle scenes have no selection — keep the pass off so EffectComposer can
+    // be skipped entirely (see paint / needsComposer).
+    this.outlinePass.enabled = false;
     this.syncSelectionOutline();
     this.composer.addPass(this.outlinePass);
     this.filmGrainPass = new ShaderPass({
@@ -1175,6 +1178,7 @@ export class EmbedViewer {
    */
   setSelectedObjects(objects: THREE.Object3D[]): void {
     this.outlinePass.selectedObjects = objects;
+    this.outlinePass.enabled = objects.length > 0;
     this.invalidate();
   }
 
@@ -2490,16 +2494,36 @@ export class EmbedViewer {
     this.paint();
   }
 
+  /**
+   * True when the frame needs EffectComposer (MSAA RTs + Outline / DoF / grain).
+   * Orbit without selection should avoid this — HalfFloat MSAA resolve dominates cost.
+   */
+  private needsComposer(): boolean {
+    return (
+      this.bokehPass.enabled ||
+      this.filmGrainPass.enabled ||
+      this.outlinePass.selectedObjects.length > 0
+    );
+  }
+
   private paint(): void {
     // Ensure full-canvas viewport after ViewHelper (or any pass) may have changed it.
     const el = this.renderer.domElement;
     this.renderer.setViewport(0, 0, el.clientWidth || 1, el.clientHeight || 1);
     this.renderer.setScissorTest(false);
-    if (this.filmGrainPass.enabled) {
-      this.filmGrainPass.uniforms["time"].value =
-        (performance.now() % 100000) * 0.001;
+    if (this.needsComposer()) {
+      if (this.filmGrainPass.enabled) {
+        this.filmGrainPass.uniforms["time"].value =
+          (performance.now() % 100000) * 0.001;
+      }
+      this.composer.render();
+    } else {
+      // Direct draw: uses the canvas MSAA from WebGLRenderer({ antialias: true }),
+      // skipping HalfFloat composer targets + OutputPass blit.
+      this.renderer.setRenderTarget(null);
+      this.renderer.clear();
+      this.renderer.render(this.scene, this.camera);
     }
-    this.composer.render();
     // Overlay gizmos: after outline so they never enter OutlinePass depth/edges.
     if (this.overlayScenes.length) {
       const prevAutoClear = this.renderer.autoClear;
@@ -2787,6 +2811,7 @@ export class EmbedViewer {
     }
     this.wheelDolly.reset();
     this.outlinePass.selectedObjects = [];
+    this.outlinePass.enabled = false;
     this.viewHelper.dispose();
     if (this.axesHelper) {
       this.scene.remove(this.axesHelper);
