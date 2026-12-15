@@ -359,6 +359,20 @@ export class EmbedViewer {
    * `setContinuousRender`.
    */
   private continuousRender = false;
+  /**
+   * When playing animations are off-screen (canvas hidden / frustum), pause the
+   * 60fps loop and catch up doc-time on the next heartbeat or invalidate.
+   */
+  private animSuspendWallMs: number | null = null;
+  private animHeartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Canvas intersects the browser viewport (IntersectionObserver). */
+  private canvasInView = true;
+  private canvasIo: IntersectionObserver | null = null;
+  private onDocVisibility: (() => void) | null = null;
+  private readonly animFrustum = new THREE.Frustum();
+  private readonly animProjScreen = new THREE.Matrix4();
+  private readonly animBounds = new THREE.Box3();
+  private readonly animWorldPos = new THREE.Vector3();
   /** SMIL-shaped animation clock (draft 0.2 §10). */
   private readonly animation = new AnimationRuntime();
   /** Last sampled param overrides from the animation clock. */
@@ -967,10 +981,34 @@ export class EmbedViewer {
     ro.observe(this.stage);
     (this as unknown as { _ro: ResizeObserver })._ro = ro;
 
+    this.bindAnimVisibilityObservers();
+
     this.resize();
     this.mountLoadProgress();
     // Demand-driven: idle static scenes do not keep a RAF loop alive.
     this.invalidate();
+  }
+
+  /** Pause continuous anim ticks when the tab/canvas is not visible. */
+  private bindAnimVisibilityObservers(): void {
+    if (typeof IntersectionObserver !== "undefined") {
+      this.canvasIo = new IntersectionObserver(
+        (entries) => {
+          const hit = entries.some((e) => e.isIntersecting && e.intersectionRatio > 0);
+          const was = this.canvasInView;
+          this.canvasInView = hit;
+          if (hit && !was && this.animation.isPlaying) this.invalidate();
+        },
+        { threshold: 0 }
+      );
+      this.canvasIo.observe(this.renderer.domElement);
+    }
+    if (typeof document !== "undefined") {
+      this.onDocVisibility = () => {
+        if (!document.hidden && this.animation.isPlaying) this.invalidate();
+      };
+      document.addEventListener("visibilitychange", this.onDocVisibility);
+    }
   }
 
   private mountLoadProgress(): void {
@@ -991,6 +1029,7 @@ export class EmbedViewer {
    * Hosts that mutate overlay scenes / gizmos should call this.
    */
   invalidate(): void {
+    this.clearAnimHeartbeat();
     if (this.raf) return;
     this.raf = requestAnimationFrame(() => this.tick());
   }
@@ -1075,11 +1114,17 @@ export class EmbedViewer {
 
   private tick(): void {
     this.raf = 0;
-    // Clamp so a long idle gap does not jump ViewHelper home animation.
-    const delta = Math.min(this.clock.getDelta(), 0.1);
-    // Skip OrbitControls while ViewHelper owns the camera, otherwise lookAt
-    // fights the axis-home animation every frame.
-    let keepGoing = this.continuousRender;
+    // If we paused the 60fps loop while anims were off-screen, advance the
+    // document clock by wall time so playback stays aligned when resuming.
+    const catchUp = this.takeAnimSuspendCatchUpSecs();
+    // Clamp interactive delta so a long idle gap does not jump ViewHelper home.
+    const delta =
+      catchUp > 0 ? catchUp : Math.min(this.clock.getDelta(), 0.1);
+    if (catchUp > 0) this.clock.getDelta(); // reset clock baseline after suspend
+    // Interaction / host-driven continuity only — document anim uses `driveAnim`
+    // so off-screen playback can drop to a heartbeat without fighting
+    // `continuousRender` (which is also set while SMIL plays).
+    let keepGoing = this.continuousRender && !this.animation.isPlaying;
     if (this.camTween) keepGoing = true;
     const walking = !!this.firstPerson?.update(delta);
     if (walking) keepGoing = true;
@@ -1100,8 +1145,86 @@ export class EmbedViewer {
     this.applyAnimationFrame(delta);
     // Keep plane/axes at a stable screen fraction while orbiting/zooming.
     this.syncWorldHelpersSize();
-    this.paint();
-    if (keepGoing || this.animation.isPlaying || this.camTween) this.invalidate();
+
+    const driveAnim =
+      this.animation.isPlaying && this.animationNeedsRealtimePaint();
+    // Camera / walk / helper motion always paints; pure off-screen anim skips GPU.
+    if (keepGoing || driveAnim) {
+      this.paint();
+    }
+
+    if (keepGoing || driveAnim) {
+      this.invalidate();
+    } else if (this.animation.isPlaying) {
+      // Playing but nothing visible — low-rate heartbeat to catch re-entry.
+      this.scheduleAnimHeartbeat();
+    }
+  }
+
+  /**
+   * True when playing animations should drive a realtime paint this frame.
+   * Param tracks can affect any mesh → always paint while the canvas is shown.
+   * Transform-only: paint only if a bound target intersects the camera frustum.
+   */
+  private animationNeedsRealtimePaint(): boolean {
+    if (!this.animation.isPlaying) return false;
+    if (typeof document !== "undefined" && document.hidden) return false;
+    if (!this.canvasInView) return false;
+    if (this.animation.hasParamTracks()) return true;
+    if (!this.animation.hasTransformTracks()) return true;
+    return this.anyTransformAnimInFrustum();
+  }
+
+  private anyTransformAnimInFrustum(): boolean {
+    const binds = this.animation.getTransformBindings();
+    // Tracks exist but nothing bound yet — keep painting until bind catches up.
+    if (binds.length === 0) return true;
+    this.camera.updateMatrixWorld();
+    this.animProjScreen.multiplyMatrices(
+      this.camera.projectionMatrix,
+      this.camera.matrixWorldInverse
+    );
+    this.animFrustum.setFromProjectionMatrix(this.animProjScreen);
+    for (const bind of binds) {
+      bind.object.updateWorldMatrix(true, true);
+      this.animBounds.setFromObject(bind.object);
+      if (this.animBounds.isEmpty()) {
+        bind.object.getWorldPosition(this.animWorldPos);
+        if (this.animFrustum.containsPoint(this.animWorldPos)) return true;
+        continue;
+      }
+      if (this.animFrustum.intersectsBox(this.animBounds)) return true;
+    }
+    return false;
+  }
+
+  private takeAnimSuspendCatchUpSecs(): number {
+    if (this.animSuspendWallMs == null) return 0;
+    const secs = Math.max(0, (performance.now() - this.animSuspendWallMs) / 1000);
+    this.animSuspendWallMs = null;
+    return secs;
+  }
+
+  private scheduleAnimHeartbeat(): void {
+    if (this.animHeartbeatTimer != null) return;
+    if (this.animSuspendWallMs == null) {
+      this.animSuspendWallMs = performance.now();
+    }
+    this.animHeartbeatTimer = setTimeout(() => {
+      this.animHeartbeatTimer = null;
+      if (!this.animation.isPlaying) {
+        this.animSuspendWallMs = null;
+        return;
+      }
+      // Wake the normal tick path (catch-up + frustum / visibility re-check).
+      this.invalidate();
+    }, 250);
+  }
+
+  private clearAnimHeartbeat(): void {
+    if (this.animHeartbeatTimer == null) return;
+    clearTimeout(this.animHeartbeatTimer);
+    this.animHeartbeatTimer = null;
   }
 
   private easeOutCubic(t: number): number {
@@ -2879,6 +3002,14 @@ export class EmbedViewer {
     this.animParamOverrides = {};
     this.animScopedOverrides = {};
     this.setContinuousRender(false);
+    this.clearAnimHeartbeat();
+    this.animSuspendWallMs = null;
+    this.canvasIo?.disconnect();
+    this.canvasIo = null;
+    if (this.onDocVisibility) {
+      document.removeEventListener("visibilitychange", this.onDocVisibility);
+      this.onDocVisibility = null;
+    }
     cancelAnimationFrame(this.raf);
     if (this.resizeRaf) {
       cancelAnimationFrame(this.resizeRaf);

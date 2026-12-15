@@ -58,6 +58,21 @@ export class AnimationRuntime {
     return this.descs.length > 0;
   }
 
+  /** True when any param / scoped-param track is present (can affect any mesh). */
+  hasParamTracks(): boolean {
+    return this.descs.some((d) => d.kind === "param");
+  }
+
+  /** True when any animateTransform track is present. */
+  hasTransformTracks(): boolean {
+    return this.descs.some((d) => d.kind === "transform");
+  }
+
+  /** Live transform bindings after `bindTransforms` (may be empty if ids missing). */
+  getTransformBindings(): readonly TransformBinding[] {
+    return this.transformBindings;
+  }
+
   get isPlaying(): boolean {
     return this.playing;
   }
