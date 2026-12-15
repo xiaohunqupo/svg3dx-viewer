@@ -9,10 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.16] - 2026-12-15
+
+Depends on `svg3dx-ffi-wasm@^0.2.11`.
+
+### Added
+
+- Pause the 60fps anim loop when the canvas is hidden or (transform-only) targets are outside the camera frustum; catch up document time on a 250ms heartbeat / next invalidate. Param tracks still paint while the canvas is visible (they can affect any mesh)
+- Pre-renderer GPU probe (`probeGpuQuality`, `QualityResolved`, `maxPixelRatioForAntialias`) so MSAA / power preference / pixel-ratio cap / IBL follow the quality preset
+- In-place leaf updates for param / style / transform-only `NodeChange` (skip rebuilding top-level use/group)
+- Persist display quality (画质 / AA / AF / PR / IBL) in `localStorage` so Browse → Edit remounts keep「高」etc. instead of resetting
+
+### Changed
+
+- Skip `EffectComposer` when no selection or post-FX; draw with canvas MSAA instead
+- Lower AA / AF on low-end GPUs
+
 ### Fixed
 
-- Persist display quality (画质 / AA / AF / PR / IBL) in `localStorage` so Browse → Edit remounts keep「高」etc. instead of resetting; re-resolve named presets after live GPU detect so probe/detect skew does not demote to「自定义」; ignore hover-wheel on quality selects.
-- Skip solids with non-positive length / diameter / radius / height (spec §3.2.2); no longer clamp zero cylinder / extrude length to a tiny mesh. Also skip `angle="0"` on sector-cylinder / torus / revolve. Cone `topDiameter="0"` tip remains allowed.
+- Re-resolve named presets after live GPU detect so probe/detect skew does not demote to「自定义」; ignore hover-wheel on quality selects
+- Skip solids with non-positive length / diameter / radius / height (spec §3.2.2); no longer clamp zero cylinder / extrude length to a tiny mesh. Also skip `angle="0"` on sector-cylinder / torus / revolve. Cone `topDiameter="0"` tip remains allowed
 
 ## [0.2.15] - 2026-12-12
 
@@ -218,6 +234,7 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.16]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.15...v0.2.16
 [0.2.15]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.12...v0.2.13
