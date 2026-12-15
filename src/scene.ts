@@ -4,7 +4,7 @@ import { browseFitClipPlanes } from "./browseOrbit.js";
 import { buildThreeObject } from "./primitive.js";
 import { resolveActiveModel } from "./model.js";
 import { mat4x3ToMatrix4 } from "./transform.js";
-import { remapAsModelUse } from "./pick.js";
+import { getPickData, setPickData, remapAsModelUse } from "./pick.js";
 import {
   materialLibraryFromResult,
   rebindAppearanceMaps,
@@ -304,9 +304,10 @@ export class Svg3dxViewer {
   }
 
   /**
-   * Apply session `NodeChange`s by replacing affected top-level use/group
-   * objects. Returns `false` when the host should fall back to full `fromResult`
-   * (e.g. empty changes with expected updates, or missing instructions).
+   * Apply session `NodeChange`s. Prefer in-place leaf patches (param / style /
+   * transform-only) so siblings stay put; otherwise replace affected top-level
+   * use/group objects. Returns `false` when the host should fall back to full
+   * `fromResult` (e.g. empty changes with expected updates, or missing instructions).
    */
   applyUpdateChanges(
     changes: NodeChange[],
@@ -325,9 +326,14 @@ export class Svg3dxViewer {
       }
     }
 
+    const inPlace: NodeChange[] = [];
     const touchGroups = new Set<string>();
     let needsFull = false;
     for (const ch of changes) {
+      if (isInPlaceEligible(ch)) {
+        inPlace.push(ch);
+        continue;
+      }
       const top = topLevelGroupId(ch.node_id, groupsById);
       if (!top) {
         needsFull = true;
@@ -337,11 +343,39 @@ export class Svg3dxViewer {
     }
     if (needsFull) return false;
 
-    for (const groupId of touchGroups) {
-      removeRootByGroupId(this.root, groupId);
-    }
+    // A full group rebuild will recreate these nodes — skip redundant patches.
+    const patchChanges = inPlace.filter((ch) => {
+      const top = topLevelGroupId(ch.node_id, groupsById);
+      return !top || !touchGroups.has(top);
+    });
 
+    let ok = true;
     withTextureLookup(this.textures, () => {
+      for (const ch of patchChanges) {
+        if (
+          tryApplyChangeInPlace(
+            this.root,
+            ch,
+            mode,
+            library,
+            this.buildHooks
+          )
+        ) {
+          continue;
+        }
+        const top = topLevelGroupId(ch.node_id, groupsById);
+        if (!top) {
+          ok = false;
+          return;
+        }
+        touchGroups.add(top);
+      }
+      if (!ok || !touchGroups.size) return;
+
+      for (const groupId of touchGroups) {
+        removeRootByGroupId(this.root, groupId);
+      }
+
       if (model && model.uses.length > 0) {
         for (let i = 0; i < model.uses.length; i++) {
           const use = model.uses[i]!;
@@ -403,7 +437,7 @@ export class Svg3dxViewer {
         }
       }
     });
-    return true;
+    return ok;
   }
 
   /**
@@ -522,6 +556,128 @@ export class Svg3dxViewer {
 }
 
 const _fitBox = new THREE.Box3();
+
+/** Param / style / transform updates with stable identity — patch leaves in place. */
+function isInPlaceEligible(ch: NodeChange): boolean {
+  if (ch.kind !== "updated" || !ch.instruction) return false;
+  if (ch.fields?.structure) return false;
+  const inst = ch.instruction;
+  if (inst.type === "primitive") return true;
+  // Transform-only on groups / bool wrappers / instances.
+  return !!(
+    ch.fields?.transform &&
+    !ch.fields.params &&
+    !ch.fields.styles
+  );
+}
+
+function findObjectsByNodeId(
+  root: THREE.Object3D,
+  nodeId: string
+): THREE.Object3D[] {
+  const hits: THREE.Object3D[] = [];
+  root.traverse((obj) => {
+    if (getPickData(obj)?.nodeId === nodeId) hits.push(obj);
+  });
+  return hits;
+}
+
+function setLocalTransformFrom12(obj: THREE.Object3D, m12: number[]): void {
+  if (!m12 || m12.length < 12) return;
+  const m = mat4x3ToMatrix4(m12);
+  m.decompose(obj.position, obj.quaternion, obj.scale);
+  obj.updateMatrix();
+}
+
+function replaceChildKeepingOrder(
+  parent: THREE.Object3D,
+  oldObj: THREE.Object3D,
+  nextObj: THREE.Object3D
+): void {
+  const i = parent.children.indexOf(oldObj);
+  parent.remove(oldObj);
+  disposeObject(oldObj);
+  parent.add(nextObj);
+  if (i < 0) return;
+  const kids = parent.children;
+  const at = kids.indexOf(nextObj);
+  if (at < 0 || at === i) return;
+  kids.splice(at, 1);
+  kids.splice(i, 0, nextObj);
+}
+
+function copyPickOnto(
+  target: THREE.Object3D,
+  prev: NonNullable<ReturnType<typeof getPickData>>,
+  nodeId: string
+): void {
+  target.traverse((c) => {
+    const cur = getPickData(c);
+    if (c !== target && cur?.treePath && cur.treePath !== prev.treePath) return;
+    setPickData(c, {
+      treePath: prev.treePath,
+      defsPath: prev.defsPath,
+      groupId: prev.groupId,
+      nodeId,
+    });
+  });
+}
+
+/**
+ * Patch a single NodeChange without rebuilding its top-level group.
+ * Returns false when the scene has no matching node (caller escalates).
+ */
+function tryApplyChangeInPlace(
+  root: THREE.Object3D,
+  ch: NodeChange,
+  mode: string,
+  library: MaterialLibrary,
+  hooks: SceneBuildHooks
+): boolean {
+  const inst = ch.instruction;
+  if (!inst) return false;
+  const targets = findObjectsByNodeId(root, ch.node_id);
+  if (!targets.length) return false;
+
+  // Non-primitives only reach here for transform-only (see isInPlaceEligible).
+  if (inst.type !== "primitive") {
+    if (!inst.transform?.m?.length) return false;
+    for (const obj of targets) setLocalTransformFrom12(obj, inst.transform.m);
+    return true;
+  }
+
+  for (const oldObj of targets) {
+    const parent = oldObj.parent;
+    if (!parent) return false;
+    const prev = getPickData(oldObj);
+    const fresh = buildThreeObject(
+      inst,
+      mode,
+      prev?.treePath,
+      library,
+      hooks
+    );
+    if (!fresh) return false;
+    if (prev) copyPickOnto(fresh, prev, inst.node_id);
+    else {
+      // Keep node id even when pick metadata was missing.
+      fresh.traverse((c) => {
+        const cur = getPickData(c);
+        if (cur) setPickData(c, { ...cur, nodeId: inst.node_id });
+      });
+    }
+    // Preserve host markers (defs-world / group id) hanging on the leaf itself.
+    if (oldObj.userData?.svg3dxGroupId != null) {
+      fresh.userData.svg3dxGroupId = oldObj.userData.svg3dxGroupId;
+    }
+    if (oldObj.userData?.defsWorld != null) {
+      fresh.userData.defsWorld = oldObj.userData.defsWorld;
+    }
+    if (oldObj.name) fresh.name = oldObj.name;
+    replaceChildKeepingOrder(parent, oldObj, fresh);
+  }
+  return true;
+}
 
 function topLevelGroupId(
   nodeId: string,
