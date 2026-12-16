@@ -20,6 +20,7 @@ import { OutlinePass } from "three/addons/postprocessing/OutlinePass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { BokehPass } from "three/addons/postprocessing/BokehPass.js";
+import { OverlayScenesPass } from "./overlayPass.js";
 import { ViewHelper } from "./vendor/ViewHelper.js";
 import {
   applyWorldUp,
@@ -454,6 +455,7 @@ export class EmbedViewer {
   private outlinePass: OutlinePass;
   private bokehPass: BokehPass;
   private filmGrainPass: ShaderPass;
+  private overlayPass: OverlayScenesPass;
   private axesHelper: THREE.AxesHelper | null = null;
   private planeHelper: PlaneHelper | null = null;
   /**
@@ -467,8 +469,9 @@ export class EmbedViewer {
   private readonly helperScale = new THREE.Vector3();
   private outlineOverlayReady = false;
   /**
-   * Scenes drawn after EffectComposer (e.g. TransformControls). Kept out of
-   * the main scene so OutlinePass depth / edges do not pick them up.
+   * Scenes composited in OverlayScenesPass before OutputPass (e.g.
+   * TransformControls). Kept out of the main scene so OutlinePass depth /
+   * edges do not pick them up, but still get RT MSAA + linear blending.
    */
   private overlayScenes: THREE.Scene[] = [];
 
@@ -575,8 +578,9 @@ export class EmbedViewer {
       this.quality = "custom";
     }
 
-    // Scene AA is composer RT MSAA (see applyAntialiasSamples). Canvas MSAA
-    // does not apply through EffectComposer and would only cost fill-rate.
+    // Scene + overlay AA is composer RT MSAA (see applyAntialiasSamples /
+    // OverlayScenesPass). Canvas MSAA does not apply through EffectComposer
+    // and would only cost fill-rate on the OutputPass blit.
     this.renderer = new THREE.WebGLRenderer({
       antialias: false,
       powerPreference:
@@ -731,6 +735,10 @@ export class EmbedViewer {
     });
     this.filmGrainPass.enabled = false;
     this.composer.addPass(this.filmGrainPass);
+    // Gizmos / ViewHelper before OutputPass: RT MSAA + linear alpha (post-
+    // OutputPass canvas draws blend transparent materials in sRGB → too dark).
+    this.overlayPass = new OverlayScenesPass(this.camera);
+    this.composer.addPass(this.overlayPass);
     this.composer.addPass(new OutputPass());
 
     this.viewHelperClickEnabled = options.viewHelperClick !== false;
@@ -1449,8 +1457,9 @@ export class EmbedViewer {
   }
 
   /**
-   * Register a scene rendered after the composer (selection outline).
-   * Use for editor gizmos that must not affect OutlinePass.
+   * Register a scene composited before OutputPass (after outline / grain).
+   * Use for editor gizmos that must not affect OutlinePass but still need
+   * the same MSAA / linear blending as the beauty pass.
    */
   addOverlayScene(scene: THREE.Scene): void {
     if (this.overlayScenes.includes(scene)) return;
@@ -2028,7 +2037,8 @@ export class EmbedViewer {
   private applyAntialiasSamples(samples: AntialiasLevel): void {
     // Mutating `rt.samples` + dispose/setSize is unreliable across three.js /
     // ANGLE — rebuild both composer targets via reset() so 0/2/4/8 actually differ.
-    // Canvas MSAA is fixed at context creation; runtime AA is composer RT MSAA only.
+    // Runtime AA (scene + OverlayScenesPass gizmos / ViewHelper) is composer
+    // RT MSAA only; canvas MSAA stays off.
     const w = this.canvasWrap.clientWidth || 1;
     const h = this.canvasWrap.clientHeight || 1;
     const pr = this.renderer.getPixelRatio();
@@ -2837,27 +2847,19 @@ export class EmbedViewer {
     const el = this.renderer.domElement;
     this.renderer.setViewport(0, 0, el.clientWidth || 1, el.clientHeight || 1);
     this.renderer.setScissorTest(false);
-    // Always EffectComposer → OutputPass. Direct canvas draws blend transparent
-    // materials in sRGB (look darker); composer RTs blend in linear then convert.
-    // AA off still uses this path with samples:0 so opacity matches 2x/4x/8x.
+    // Always EffectComposer → OverlayScenesPass → OutputPass. Direct canvas
+    // draws blend transparent materials in sRGB (look darker); composer RTs
+    // blend in linear then convert. AA off still uses this path with
+    // samples:0 so opacity matches 2x/4x/8x.
+    this.overlayPass.scenes = this.overlayScenes;
+    this.overlayPass.viewHelper = this.viewHelperVisible
+      ? this.viewHelper
+      : null;
     if (this.filmGrainPass.enabled) {
       this.filmGrainPass.uniforms["time"].value =
         (performance.now() % 100000) * 0.001;
     }
     this.composer.render();
-    // Overlay gizmos: after outline so they never enter OutlinePass depth/edges.
-    if (this.overlayScenes.length) {
-      const prevAutoClear = this.renderer.autoClear;
-      this.renderer.autoClear = false;
-      for (const overlay of this.overlayScenes) {
-        this.renderer.clearDepth();
-        this.renderer.render(overlay, this.camera);
-      }
-      this.renderer.autoClear = prevAutoClear;
-    }
-    if (this.viewHelperVisible) {
-      this.viewHelper.render(this.renderer);
-    }
   }
 
   /**

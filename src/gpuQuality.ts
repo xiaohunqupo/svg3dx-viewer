@@ -173,8 +173,9 @@ function profileFromGl(
 }
 
 /**
- * Probe GPU before creating the Three.js renderer so canvas MSAA / power
- * preference can match the tier (antialias is a context-creation flag).
+ * Probe GPU before creating the Three.js renderer so power preference and
+ * quality presets can match the tier (canvas MSAA stays off; scene AA is
+ * composer RT samples chosen after this probe).
  */
 export function probeGpuQuality(): GpuQualityProfile {
   if (typeof document === "undefined") {
