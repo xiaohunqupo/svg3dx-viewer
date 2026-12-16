@@ -21,10 +21,14 @@ type WasmSession = {
   /** Store group-scoped overrides without re-eval. */
   replaceScopedParams?(scoped_json: string): void;
   setScopedParams?(scoped_json: string): unknown;
+  /** Nested recipe animation samples: external_json + scoped_json. */
+  replaceNestedAnimParams?(external_json: string, scoped_json: string): void;
   clearParam?(name: string): unknown;
   setModel(model?: string | null): unknown;
   setExtraDefs(extra_defs_json: string): unknown;
   setRetainInactive(retain: boolean): unknown;
+  /** Optional: path → nested recipe XML for `<s3dx:svg3dx>`. */
+  setNestedDocuments?(docs_json: string): void;
   reload(input: string): unknown;
   evaluate?(): unknown;
   declaredParams?(): unknown;
@@ -48,7 +52,8 @@ type WasmSessionCtor = {
     params_json: string,
     model?: string | null,
     retain_inactive?: boolean | null,
-    extra_defs_json?: string | null
+    extra_defs_json?: string | null,
+    nested_documents_json?: string | null
   ): WasmSession;
 };
 
@@ -59,7 +64,8 @@ type WasmPkg = {
     params_json: string,
     model?: string | null,
     retain_inactive?: boolean | null,
-    extra_defs_json?: string | null
+    extra_defs_json?: string | null,
+    nested_documents_json?: string | null
   ) => unknown;
   optimizeXml?: (input: string, options_json?: string | null) => string;
   serializeXml?: (input: string) => string;
@@ -92,6 +98,8 @@ export type ParseSvgOptions = {
   retainInactive?: boolean;
   /** Extra named defs group ids to evaluate beyond the active model. */
   extraDefs?: string[];
+  /** Root-relative path → nested recipe XML for `<s3dx:svg3dx>`. */
+  nestedDocuments?: Record<string, string>;
 };
 
 let pkg: WasmPkg | null = null;
@@ -189,18 +197,22 @@ export async function parseSvg(
   const p = requirePkg();
   const retainInactive = options.retainInactive === true;
   const extraDefs = (options.extraDefs ?? []).filter(Boolean);
+  const nestedDocuments = options.nestedDocuments ?? {};
+  const nestedKeys = Object.keys(nestedDocuments);
   const paramsJson = JSON.stringify(params);
   const raw =
     Object.keys(params).length > 0 ||
     model ||
     retainInactive ||
-    extraDefs.length > 0
+    extraDefs.length > 0 ||
+    nestedKeys.length > 0
       ? p.parse_svg3dx_with_params(
           svgText,
           paramsJson,
           model ?? undefined,
           retainInactive ? true : undefined,
-          extraDefs.length ? JSON.stringify(extraDefs) : undefined
+          extraDefs.length ? JSON.stringify(extraDefs) : undefined,
+          nestedKeys.length ? JSON.stringify(nestedDocuments) : undefined
         )
       : p.parse_svg3dx(svgText);
   return normalizeResult(raw);
@@ -229,14 +241,24 @@ export class DocumentEvalSession {
     await initWasm();
     const p = requirePkg();
     const extraDefs = (options.extraDefs ?? []).filter(Boolean);
+    const nestedDocuments = options.nestedDocuments ?? {};
+    const nestedKeys = Object.keys(nestedDocuments);
     const inner = p.Svg3dxSession.beginOpenProgressive(
       svgText,
       JSON.stringify(params),
       model ?? undefined,
       options.retainInactive === true ? true : undefined,
-      extraDefs.length ? JSON.stringify(extraDefs) : undefined
+      extraDefs.length ? JSON.stringify(extraDefs) : undefined,
+      nestedKeys.length ? JSON.stringify(nestedDocuments) : undefined
     );
     return new DocumentEvalSession(inner, svgText);
+  }
+
+  /** Update nested recipe map without re-evaluating (null on older WASM). */
+  setNestedDocuments(docs: Record<string, string>): boolean {
+    if (typeof this.inner.setNestedDocuments !== "function") return false;
+    this.inner.setNestedDocuments(JSON.stringify(docs));
+    return true;
   }
 
   beginReloadProgressive(svgText: string): void {
@@ -293,6 +315,21 @@ export class DocumentEvalSession {
   replaceScopedParams(scoped: Record<string, ParamMap>): void {
     if (typeof this.inner.replaceScopedParams !== "function") return;
     this.inner.replaceScopedParams(JSON.stringify(scoped));
+  }
+
+  /**
+   * Store nested-recipe animation samples without re-evaluating.
+   * No-op on older WASM builds (nested recipes stay at DOM defaults).
+   */
+  replaceNestedAnimParams(
+    external: Record<string, ParamMap>,
+    scoped: Record<string, Record<string, ParamMap>> = {}
+  ): void {
+    if (typeof this.inner.replaceNestedAnimParams !== "function") return;
+    this.inner.replaceNestedAnimParams(
+      JSON.stringify(external),
+      JSON.stringify(scoped)
+    );
   }
 
   /** Replace group-scoped overrides and re-evaluate (null if WASM lacks API). */

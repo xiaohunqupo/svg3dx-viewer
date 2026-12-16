@@ -1,9 +1,9 @@
 import * as THREE from "three";
-import type { GeometryInstruction, Value } from "./types.js";
+import type { EvaluationResult, GeometryInstruction, Value } from "./types.js";
 import type { SceneBuildHooks } from "./sceneBuild.js";
 import { mat4x3ToMatrix4 } from "./transform.js";
 import { buildBoolOp } from "./bool.js";
-import { getPickData, setPickData } from "./pick.js";
+import { getPickData, remapAsModelUse, setPickData } from "./pick.js";
 import { buildPipeGeometry, buildSweepGeometry } from "./sweep.js";
 import {
   buildArcGeometry,
@@ -19,14 +19,81 @@ import {
 } from "./solids.js";
 import {
   type MaterialLibrary,
+  materialLibraryFromResult,
   resolveAppearance,
   toThreeLineMaterial,
   toThreeMaterial,
 } from "./materials.js";
 import { applyModelDisplayMode } from "./creaseEdges.js";
 import { SVG3DX_GLTF_PENDING, type GltfPendingData } from "./gltf.js";
+import { resolveActiveModel } from "./model.js";
 
 let warnedInstancePlaceholder = false;
+let warnedMissingNested = false;
+
+function mergeMaterialLibraries(
+  parent: MaterialLibrary,
+  nested: MaterialLibrary
+): MaterialLibrary {
+  if (!nested.size) return parent;
+  if (!parent.size) return nested;
+  const out: MaterialLibrary = new Map(parent);
+  for (const [id, desc] of nested) out.set(id, desc);
+  return out;
+}
+
+/** Expand a nested EvaluationResult under an opaque svg3dx_ref group. */
+function appendNestedGeometry(
+  parent: THREE.Group,
+  nested: EvaluationResult,
+  mode: string,
+  treePath: string | undefined,
+  library: MaterialLibrary,
+  hooks: SceneBuildHooks,
+  preferredModelId: string
+): void {
+  const nestedLib = mergeMaterialLibraries(
+    library,
+    materialLibraryFromResult(nested.materials)
+  );
+  const model =
+    nested.models.find((m) => m.id === preferredModelId) ??
+    resolveActiveModel(nested);
+  const nestedMode = model?.mode ?? mode;
+
+  if (model && model.uses.length > 0) {
+    const groupsById = new Map<string, GeometryInstruction>();
+    for (const inst of nested.instructions) {
+      if (inst.type === "group" && inst.id) groupsById.set(inst.id, inst);
+    }
+    for (let i = 0; i < model.uses.length; i++) {
+      const use = model.uses[i]!;
+      if (!use.group_id) continue;
+      const src = groupsById.get(use.group_id);
+      if (!src) continue;
+      const defsPath = treePath
+        ? `${treePath}.use:${use.group_id}`
+        : `defs:${use.group_id}`;
+      const obj = buildThreeObject(src, nestedMode, defsPath, nestedLib, hooks);
+      if (!obj) continue;
+      obj.name = `use:${use.group_id}`;
+      remapAsModelUse(obj, defsPath, use.group_id);
+      if (use.transform?.m?.length) {
+        obj.applyMatrix4(mat4x3ToMatrix4(use.transform.m));
+      }
+      obj.userData.svg3dxGroupId = use.group_id;
+      parent.add(obj);
+    }
+    return;
+  }
+
+  for (let i = 0; i < nested.instructions.length; i++) {
+    const child = nested.instructions[i]!;
+    const childPath = treePath ? `${treePath}.${i}` : undefined;
+    const obj = buildThreeObject(child, nestedMode, childPath, nestedLib, hooks);
+    if (obj) parent.add(obj);
+  }
+}
 
 function num(v: Value | undefined, fallback = 0): number {
   return typeof v === "number" ? v : fallback;
@@ -420,6 +487,37 @@ export function buildThreeObject(
           nodeId: inst.node_id,
         });
       }
+      g.applyMatrix4(mat4x3ToMatrix4(inst.transform.m));
+      hooks.afterObjectBuilt?.(g, inst);
+      return g;
+    }
+    case "svg3dx_ref": {
+      const g = new THREE.Group();
+      g.name = inst.id?.trim() ? inst.id : `svg3dx:${inst.href}`;
+      g.userData.svg3dxNestedKey = inst.nested_key;
+      g.userData.svg3dxHref = inst.href;
+      g.userData.svg3dxModel = inst.model;
+      if (treePath) {
+        tagObject(g, treePath, { nodeId: inst.node_id });
+      }
+      const nested = hooks.resolveNested?.(inst.nested_key);
+      if (nested) {
+        appendNestedGeometry(
+          g,
+          nested,
+          mode,
+          treePath,
+          library,
+          hooks,
+          inst.model
+        );
+      } else if (!warnedMissingNested) {
+        warnedMissingNested = true;
+        console.warn(
+          `[svg3dx-viewer] svg3dx_ref missing nested result for '${inst.nested_key}'`
+        );
+      }
+      g.updateMatrix();
       g.applyMatrix4(mat4x3ToMatrix4(inst.transform.m));
       hooks.afterObjectBuilt?.(g, inst);
       return g;

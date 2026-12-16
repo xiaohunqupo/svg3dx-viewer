@@ -82,6 +82,7 @@ import {
 } from "./wasm.js";
 import type { EvalBatch, EvaluationResult, UpdateResult } from "./types.js";
 import { PlaneHelper } from "./PlaneHelper.js";
+import { collectClockTracks } from "./animation/collectTracks.js";
 import { AnimationRuntime } from "./animation/runtime.js";
 import type { AnimationDesc } from "./animation/types.js";
 import {
@@ -89,6 +90,7 @@ import {
   hydrateGltfPlaceholders,
   type GltfAssetUrlMap,
 } from "./gltf.js";
+import { collectNestedDocuments } from "./nestedDocs.js";
 import {
   materialLibraryFromResult,
   rebindAppearanceMaps,
@@ -379,6 +381,11 @@ export class EmbedViewer {
   private animParamOverrides: ParamMap = {};
   /** Group-scoped `--*` samples from `<g>` animations. */
   private animScopedOverrides: Record<string, ParamMap> = {};
+  /** Nested recipe URL → root-scope animation samples. */
+  private animNestedParamOverrides: Record<string, ParamMap> = {};
+  /** Nested recipe URL → group-scoped animation samples. */
+  private animNestedScopedOverrides: Record<string, Record<string, ParamMap>> =
+    {};
   /** Coalesce animation-driven reloads to one in-flight request. */
   private animReloadQueued = false;
   /** Another sample changed while a reload was in flight — run once more. */
@@ -1026,10 +1033,16 @@ export class EmbedViewer {
   /**
    * Schedule a redraw on the next animation frame.
    * Safe to call often; coalesces to one pending frame.
-   * Hosts that mutate overlay scenes / gizmos should call this.
+   * Hosts that mutate overlay scenes / gizmos / selection / params should call
+   * this — every scheduled tick paints (loop continuation is gated separately).
    */
   invalidate(): void {
     this.clearAnimHeartbeat();
+    this.scheduleTick();
+  }
+
+  /** Coalesce to one pending `tick()`. */
+  private scheduleTick(): void {
     if (this.raf) return;
     this.raf = requestAnimationFrame(() => this.tick());
   }
@@ -1093,14 +1106,22 @@ export class EmbedViewer {
     const frame = this.animation.sampleAtDocTime();
     const prev = this.animParamOverrides;
     const prevScoped = this.animScopedOverrides;
+    const prevNested = this.animNestedParamOverrides;
+    const prevNestedScoped = this.animNestedScopedOverrides;
     this.animParamOverrides = frame.paramOverrides;
     this.animScopedOverrides = frame.scopedOverrides;
+    this.animNestedParamOverrides = frame.nestedParamOverrides;
+    this.animNestedScopedOverrides = frame.nestedScopedOverrides;
     this.syncLiveParamDisplay();
     // Same gating as applyAnimationFrame — avoid WASM reload storms on scrub.
     if (
       frame.paramsChanged &&
       (this.shouldReloadForAnimParams(prev, frame.paramOverrides) ||
-        JSON.stringify(prevScoped) !== JSON.stringify(frame.scopedOverrides))
+        JSON.stringify(prevScoped) !== JSON.stringify(frame.scopedOverrides) ||
+        JSON.stringify(prevNested) !==
+          JSON.stringify(frame.nestedParamOverrides) ||
+        JSON.stringify(prevNestedScoped) !==
+          JSON.stringify(frame.nestedScopedOverrides))
     ) {
       this.queueAnimReload();
     }
@@ -1148,15 +1169,17 @@ export class EmbedViewer {
 
     const driveAnim =
       this.animation.isPlaying && this.animationNeedsRealtimePaint();
-    // Camera / walk / helper motion always paints; pure off-screen anim skips GPU.
-    if (keepGoing || driveAnim) {
-      this.paint();
-    }
+    // Contract: a scheduled tick always paints. Demand-driven savings come from
+    // *not* scheduling the next frame when idle — never from skipping paint after
+    // invalidate / selection / param / gizmo hosts already woke us.
+    this.paint();
 
     if (keepGoing || driveAnim) {
-      this.invalidate();
+      // Continue the realtime loop without clearing a fresh host invalidate.
+      this.scheduleTick();
     } else if (this.animation.isPlaying) {
-      // Playing but nothing visible — low-rate heartbeat to catch re-entry.
+      // Playing but nothing visible — low-rate wake for catch-up + re-check.
+      // Heartbeat ticks still paint (≤4Hz); that is cheap vs a stuck viewport.
       this.scheduleAnimHeartbeat();
     }
   }
@@ -1216,8 +1239,8 @@ export class EmbedViewer {
         this.animSuspendWallMs = null;
         return;
       }
-      // Wake the normal tick path (catch-up + frustum / visibility re-check).
-      this.invalidate();
+      // Wake tick for catch-up + frustum / visibility re-check.
+      this.scheduleTick();
     }, 250);
   }
 
@@ -1312,14 +1335,22 @@ export class EmbedViewer {
     if (frame.paramsChanged) {
       const prev = this.animParamOverrides;
       const prevScoped = this.animScopedOverrides;
+      const prevNested = this.animNestedParamOverrides;
+      const prevNestedScoped = this.animNestedScopedOverrides;
       this.animParamOverrides = frame.paramOverrides;
       this.animScopedOverrides = frame.scopedOverrides;
+      this.animNestedParamOverrides = frame.nestedParamOverrides;
+      this.animNestedScopedOverrides = frame.nestedScopedOverrides;
       this.syncLiveParamDisplay();
       // Pinned keys already win in eval — skip reload when nothing unpinned moved.
       // Removed/cleared unpinned samples (t < begin, fill=remove) must re-eval.
       if (
         this.shouldReloadForAnimParams(prev, frame.paramOverrides) ||
-        JSON.stringify(prevScoped) !== JSON.stringify(frame.scopedOverrides)
+        JSON.stringify(prevScoped) !== JSON.stringify(frame.scopedOverrides) ||
+        JSON.stringify(prevNested) !==
+          JSON.stringify(frame.nestedParamOverrides) ||
+        JSON.stringify(prevNestedScoped) !==
+          JSON.stringify(frame.nestedScopedOverrides)
       ) {
         this.queueAnimReload();
       }
@@ -1453,6 +1484,8 @@ export class EmbedViewer {
     this.params = {};
     this.animParamOverrides = {};
     this.animScopedOverrides = {};
+    this.animNestedParamOverrides = {};
+    this.animNestedScopedOverrides = {};
     this.animation.clear();
     return this.reload({ fitCamera: options.fitCamera !== false });
   }
@@ -2282,6 +2315,10 @@ export class EmbedViewer {
       // Keep scoped overrides current for every re-eval path (model / extras /
       // retainInactive also re-evaluate with the session's stored maps).
       this.session.replaceScopedParams(this.animScopedOverrides);
+      this.session.replaceNestedAnimParams(
+        this.animNestedParamOverrides,
+        this.animNestedScopedOverrides
+      );
       let update: UpdateResult;
       if (kind === "model") {
         update = this.session.setModel(this.model);
@@ -2350,6 +2387,10 @@ export class EmbedViewer {
     if (showProgress) this.setLoadProgress(0.05, "parsing");
     try {
       this.disposeSession();
+      const nestedDocuments = await collectNestedDocuments(this.svgText, {
+        documentBaseUrl: this.documentBaseUrl,
+        assetUrls: this.documentAssetUrls,
+      });
       this.session = await DocumentEvalSession.beginOpenProgressive(
         this.svgText,
         evalParams,
@@ -2357,6 +2398,7 @@ export class EmbedViewer {
         {
           retainInactive: this.retainInactive,
           extraDefs: this.extraDefs,
+          nestedDocuments,
         }
       );
       if (gen !== this.reloadGeneration) {
@@ -2421,27 +2463,43 @@ export class EmbedViewer {
         if (gen !== this.reloadGeneration || !this.session) return;
         if (showProgress) this.setLoadProgress(0.75, "building");
         let update = this.session.finishProgressive();
-        // Progressive batches evaluated with an empty scoped map. When
-        // group-scoped animation samples are active, re-eval and full-rebuild
-        // so visible `use:` meshes pick up the overrides (finishProgressiveBind
-        // alone only refreshes hidden defs-world from groupsById).
+        // Progressive batches evaluated without animation sample maps. When
+        // root scoped or nested recipe samples are active, re-eval and rebuild
+        // so geometry picks up the overrides.
+        this.session.replaceNestedAnimParams(
+          this.animNestedParamOverrides,
+          this.animNestedScopedOverrides
+        );
         const hasScoped = Object.keys(this.animScopedOverrides).length > 0;
-        if (hasScoped) {
-          const withScoped = this.session.setScopedParams(
-            this.animScopedOverrides
-          );
-          if (withScoped) {
-            update = withScoped;
+        const hasNestedAnim =
+          Object.keys(this.animNestedParamOverrides).length > 0 ||
+          Object.keys(this.animNestedScopedOverrides).length > 0;
+        if (hasScoped || hasNestedAnim) {
+          if (hasScoped) {
+            const withScoped = this.session.setScopedParams(
+              this.animScopedOverrides
+            );
+            if (withScoped) {
+              update = withScoped;
+            } else {
+              // Older WASM: store overrides then evaluate when available.
+              this.session.replaceScopedParams(this.animScopedOverrides);
+              const reeval = this.session.evaluate();
+              if (reeval) {
+                update = reeval;
+              } else {
+                console.warn(
+                  "[svg3dx-viewer] group-scoped animation needs WASM setScopedParams/evaluate; overrides ignored"
+                );
+              }
+            }
           } else {
-            // Older WASM: store overrides then evaluate when available.
-            this.session.replaceScopedParams(this.animScopedOverrides);
             const reeval = this.session.evaluate();
             if (reeval) {
               update = reeval;
             } else {
-              console.warn(
-                "[svg3dx-viewer] group-scoped animation needs WASM setScopedParams/evaluate; overrides ignored"
-              );
+              // Fall back: re-push root params to force evaluate_internal.
+              update = this.session.setParams(this.evalParams());
             }
           }
         }
@@ -2498,24 +2556,28 @@ export class EmbedViewer {
     result: EvaluationResult,
     resetClock: boolean
   ): void {
-    const descs = (result.animations ?? []) as AnimationDesc[];
+    const tracks = collectClockTracks(result);
     // Soft binds already evaluated with these overrides — compare after sample.
     const prevOverrides = this.animParamOverrides;
     const prevScoped = this.animScopedOverrides;
+    const prevNested = this.animNestedParamOverrides;
+    const prevNestedScoped = this.animNestedScopedOverrides;
     if (resetClock) {
-      this.animation.reset(descs);
+      this.animation.resetTracks(tracks);
       this.animParamOverrides = {};
       this.animScopedOverrides = {};
+      this.animNestedParamOverrides = {};
+      this.animNestedScopedOverrides = {};
       if (this.animation.hasAnimations) {
         this.setContinuousRender(true);
       }
-    } else if (!this.animation.hasAnimations && descs.length) {
+    } else if (!this.animation.hasAnimations && tracks.length) {
       // First time we see animations without a prior reset (e.g. hot path).
-      this.animation.reset(descs);
+      this.animation.resetTracks(tracks);
       this.setContinuousRender(true);
     } else {
       // Keep clock; refresh ids / timing from the latest eval.
-      this.animation.replaceDescs(descs);
+      this.animation.replaceTracks(tracks);
     }
     this.animation.bindTransforms(this.viewer.root);
     // Re-apply samples after bind (paused scrub / soft applySvg must not
@@ -2524,6 +2586,8 @@ export class EmbedViewer {
       const frame = this.animation.sampleAtDocTime();
       this.animParamOverrides = frame.paramOverrides;
       this.animScopedOverrides = frame.scopedOverrides;
+      this.animNestedParamOverrides = frame.nestedParamOverrides;
+      this.animNestedScopedOverrides = frame.nestedScopedOverrides;
       this.syncLiveParamDisplay();
       if (resetClock) {
         // Fresh load: scene was built from DOM defaults — re-eval when any
@@ -2531,14 +2595,20 @@ export class EmbedViewer {
         if (
           frame.paramsChanged &&
           (Object.keys(frame.paramOverrides).length > 0 ||
-            Object.keys(frame.scopedOverrides).length > 0)
+            Object.keys(frame.scopedOverrides).length > 0 ||
+            Object.keys(frame.nestedParamOverrides).length > 0 ||
+            Object.keys(frame.nestedScopedOverrides).length > 0)
         ) {
           this.queueAnimReload();
         }
       } else if (
         // Soft: session already used prevOverrides; only reload if samples moved.
         this.shouldReloadForAnimParams(prevOverrides, frame.paramOverrides) ||
-        JSON.stringify(prevScoped) !== JSON.stringify(frame.scopedOverrides)
+        JSON.stringify(prevScoped) !== JSON.stringify(frame.scopedOverrides) ||
+        JSON.stringify(prevNested) !==
+          JSON.stringify(frame.nestedParamOverrides) ||
+        JSON.stringify(prevNestedScoped) !==
+          JSON.stringify(frame.nestedScopedOverrides)
       ) {
         this.queueAnimReload();
       }
@@ -3001,6 +3071,8 @@ export class EmbedViewer {
     this.animation.clear();
     this.animParamOverrides = {};
     this.animScopedOverrides = {};
+    this.animNestedParamOverrides = {};
+    this.animNestedScopedOverrides = {};
     this.setContinuousRender(false);
     this.clearAnimHeartbeat();
     this.animSuspendWallMs = null;

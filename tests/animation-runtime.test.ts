@@ -19,6 +19,14 @@ const scopedParam = (gid: string): AnimationDesc => ({
   timing: { from: "0", to: "1", dur: "1s" },
 });
 
+const nestedRootParam = (from: string, to: string): AnimationDesc => ({
+  kind: "param",
+  attribute_name: "--H",
+  parent_tag: "svg",
+  root_scope: true,
+  timing: { from, to, dur: "4s" },
+});
+
 describe("AnimationRuntime scrub / sample key", () => {
   it("setDocTime keeps lastParamKey so unchanged samples are not dirty", () => {
     const rt = new AnimationRuntime();
@@ -70,5 +78,23 @@ describe("AnimationRuntime scrub / sample key", () => {
     const frame = rt.sampleAtDocTime();
     expect(frame.scopedOverrides.g1?.local).toBeCloseTo(0.5, 6);
     expect(frame.paramOverrides).toEqual({});
+  });
+
+  it("samples nested recipe params under sourceUrl", () => {
+    const rt = new AnimationRuntime();
+    rt.resetTracks([
+      { sourceUrl: null, desc: rootParam("0", "360", "4s") },
+      {
+        sourceUrl: "parts/nested-child-animate.svg3dx",
+        desc: nestedRootParam("60", "140"),
+      },
+    ]);
+    rt.setDocTime(2);
+    const frame = rt.sampleAtDocTime();
+    expect(frame.paramOverrides.w).toBeCloseTo(180, 5);
+    expect(
+      frame.nestedParamOverrides["parts/nested-child-animate.svg3dx"]?.H
+    ).toBeCloseTo(100, 5);
+    expect(frame.nestedScopedOverrides).toEqual({});
   });
 });

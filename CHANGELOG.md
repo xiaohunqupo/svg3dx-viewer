@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Demand-driven render loop: every scheduled `tick()` paints again. Idle savings only skip *scheduling* the next frame (not paint after `invalidate`), so selection outline, gizmo drag, param updates, and double-click camera moves redraw immediately
+
 ## [0.2.16] - 2026-12-15
 
 Depends on `svg3dx-ffi-wasm@^0.2.11`.

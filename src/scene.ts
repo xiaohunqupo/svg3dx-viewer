@@ -72,12 +72,29 @@ export class Svg3dxViewer {
   /** Document texture runtime (procedural bake + external image load). */
   readonly textures = new TextureRuntime();
   private progressive: ProgressiveBindState | null = null;
+  /** Flattened nested `<s3dx:svg3dx>` results from the last EvaluationResult. */
+  private nestedByKey: Record<string, EvaluationResult> = {};
 
   constructor(scene?: THREE.Scene) {
     this.scene = scene ?? new THREE.Scene();
     this.root = new THREE.Group();
     this.root.name = "svg3dx";
     this.scene.add(this.root);
+  }
+
+  /** Hooks with nested lookup filled from the current evaluation result. */
+  private effectiveBuildHooks(): SceneBuildHooks {
+    const nested = this.nestedByKey;
+    return {
+      ...this.buildHooks,
+      resolveNested: (key) =>
+        this.buildHooks.resolveNested?.(key) ?? nested[key],
+    };
+  }
+
+  private adoptNestedMap(result?: EvaluationResult | null): void {
+    const raw = result?.nested;
+    this.nestedByKey = raw && typeof raw === "object" ? { ...raw } : {};
   }
 
   clear(): void {
@@ -88,6 +105,7 @@ export class Svg3dxViewer {
       disposeObject(child);
     }
     this.progressive = null;
+    this.nestedByKey = {};
   }
 
   /**
@@ -161,7 +179,7 @@ export class Svg3dxViewer {
           mode,
           defsPath,
           library,
-          this.buildHooks
+          this.effectiveBuildHooks()
         );
         if (!obj) continue;
         const usePath = `model:${model.id}.${i}`;
@@ -182,7 +200,7 @@ export class Svg3dxViewer {
           mode,
           path,
           library,
-          this.buildHooks
+          this.effectiveBuildHooks()
         );
         if (obj) {
           if (inst.type === "group" && inst.id) {
@@ -236,6 +254,21 @@ export class Svg3dxViewer {
       throw new Error("finishProgressiveBind requires beginProgressiveBind or result");
     }
 
+    if (result) this.adoptNestedMap(result);
+
+    // Progressive batches run before `result.nested` is available, so any
+    // `svg3dx_ref` leaves were empty placeholders — rebuild with the map.
+    if (result?.nested && Object.keys(result.nested).length > 0) {
+      await this.fromResult(
+        result,
+        modeOverride,
+        svgText,
+        documentBaseUrl,
+        assetUrls
+      );
+      return;
+    }
+
     this.textures.setDocumentContext({ documentBaseUrl, assetUrls });
 
     // Image maps start loading in syncFromDescs; wait before rebinding so
@@ -252,7 +285,7 @@ export class Svg3dxViewer {
             state.mode,
             `defs:${id}`,
             state.library,
-            this.buildHooks
+            this.effectiveBuildHooks()
           );
           if (!obj) continue;
           obj.name = `defs-world:${id}`;
@@ -293,14 +326,22 @@ export class Svg3dxViewer {
     assetUrls?: GltfAssetUrlMap
   ): Promise<void> {
     this.beginProgressiveBind(result, modeOverride);
+    this.adoptNestedMap(result);
     this.appendInstructions(result.instructions);
+    // Nested already adopted — skip the nested-rebuild branch in finish.
+    const finishResult: EvaluationResult = {
+      ...result,
+      nested: {},
+    };
     await this.finishProgressiveBind(
-      result,
+      finishResult,
       svgText,
       documentBaseUrl,
       assetUrls,
       modeOverride
     );
+    // Restore nested map for later incremental updates.
+    this.adoptNestedMap(result);
   }
 
   /**
@@ -315,6 +356,7 @@ export class Svg3dxViewer {
     modeOverride?: string
   ): boolean {
     if (!changes.length) return false;
+    this.adoptNestedMap(result);
     const model = resolveActiveModel(result);
     const mode = modeOverride ?? model?.mode ?? "solid";
     const library = materialLibraryFromResult(result.materials);
@@ -358,7 +400,7 @@ export class Svg3dxViewer {
             ch,
             mode,
             library,
-            this.buildHooks
+            this.effectiveBuildHooks()
           )
         ) {
           continue;
@@ -387,7 +429,7 @@ export class Svg3dxViewer {
             mode,
             `defs:${use.group_id}`,
             library,
-            this.buildHooks
+            this.effectiveBuildHooks()
           );
           if (!obj) continue;
           obj.name = `use:${use.group_id}`;
@@ -407,7 +449,7 @@ export class Svg3dxViewer {
             mode,
             `defs:${groupId}`,
             library,
-            this.buildHooks
+            this.effectiveBuildHooks()
           );
           if (!obj) continue;
           obj.userData.svg3dxGroupId = groupId;
@@ -427,7 +469,7 @@ export class Svg3dxViewer {
             mode,
             `defs:${groupId}`,
             library,
-            this.buildHooks
+            this.effectiveBuildHooks()
           );
           if (!obj) continue;
           obj.name = `defs-world:${groupId}`;

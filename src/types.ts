@@ -13,6 +13,11 @@ export interface EvaluationResult {
   warnings: string[];
   /** SMIL-shaped animation descriptors (draft 0.2 §10). */
   animations?: import("./animation/types.js").AnimationDesc[];
+  /**
+   * Nested `<s3dx:svg3dx>` evaluation results keyed by fingerprint
+   * (`href|model|params…`). Parent tree holds opaque `svg3dx_ref` leaves only.
+   */
+  nested?: Record<string, EvaluationResult>;
 }
 
 /** Mirrors svg3dx-core `EvalPhase`. */
@@ -133,5 +138,16 @@ export type GeometryInstruction =
       transform: { m: number[] };
       /** Present when evaluation retained a skipped condition branch. */
       inactive?: boolean;
+    }
+  | {
+      /** Opaque nested recipe reference (`<s3dx:svg3dx>`). */
+      type: "svg3dx_ref";
+      node_id: string;
+      id?: string | null;
+      href: string;
+      model: string;
+      nested_key: string;
+      styles: Record<string, Value>;
+      transform: { m: number[] };
     };
 
