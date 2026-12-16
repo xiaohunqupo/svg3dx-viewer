@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.17] - 2026-12-16
+
+Depends on `svg3dx-ffi-wasm@^0.2.12`.
+
+### Added
+
+- Nested `<s3dx:svg3dx>` recipes: parse nested docs into WASM, expose `EvaluationResult.nested` / `svg3dx_ref`, expand nested geometry in scene build (merged materials, remapped model refs), and sample nested root-/group-scoped animation params into WASM
+
 ### Fixed
 
 - Demand-driven render loop: every scheduled `tick()` paints again. Idle savings only skip *scheduling* the next frame (not paint after `invalidate`), so selection outline, gizmo drag, param updates, and double-click camera moves redraw immediately
@@ -240,6 +248,7 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.17]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.16...v0.2.17
 [0.2.16]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.15...v0.2.16
 [0.2.15]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.13...v0.2.14
