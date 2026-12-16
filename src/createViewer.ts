@@ -123,6 +123,12 @@ const PLANE_COLOR = 0x7eb6e8;
 const PLANE_SCREEN_FRACTION = 0.55;
 /** AxesHelper length vs plane half-extent (>1 → tips past the plane edge). */
 const AXES_OVER_PLANE_HALF = 1.15;
+/**
+ * CSS px reserved above ViewHelper when the settings gear is shown
+ * (`rightChrome` top:10px + 28px gear button).
+ */
+/** rightChrome top:10 + gear 28 + settings frame 1px border ×2. */
+const VIEW_HELPER_SETTINGS_MARGIN_TOP = 10 + 28 + 2;
 
 export interface CreateViewerOptions {
   /** Mount param panel into this element (optional). */
@@ -530,7 +536,8 @@ export class EmbedViewer {
       const dist = 10;
       this.camera.position.set(eye.x * dist, eye.y * dist, eye.z * dist);
     }
-    // Probe before context creation — canvas MSAA is immutable after getContext.
+    // Probe before context creation so power preference / quality presets match
+    // the tier (canvas antialias stays off; scene AA is composer RT samples).
     this.persistUiState = options.persistUiState !== false;
     this.gpuProfile = probeGpuQuality();
     this.maxAnisotropy = this.gpuProfile.maxAnisotropy;
@@ -601,6 +608,12 @@ export class EmbedViewer {
     }
     this.applyPixelRatioCap(this.maxPixelRatio);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    // RenderPass clears with this color before drawing scene.background.
+    // Keep them in sync so HalfFloat MSAA composer targets never flash black
+    // if the background pass is skipped/odd on some drivers.
+    if (this.scene.background instanceof THREE.Color) {
+      this.renderer.setClearColor(this.scene.background, 1);
+    }
     // Keep CSS size = container; buffer size may be larger via pixelRatio.
     // Without this, setSize(w,h,false) leaves canvas layout at bitmap size (w*pr)
     // and the view overflows / looks off-center on HiDPI.
@@ -675,11 +688,13 @@ export class EmbedViewer {
 
     // Selection outline — same stack as three.js `webgl_postprocessing_outline`.
     // MSAA on composer RTs (renderer.antialias alone does not apply through EffectComposer).
+    // Pass CSS-sized targets: EffectComposer treats constructor width/height as
+    // logical px and multiplies by pixelRatio in addPass/setSize — pre-multiplying
+    // here would allocate OutlinePass buffers at pixelRatio² until resize().
     const size = this.renderer.getSize(new THREE.Vector2());
-    const pr = this.renderer.getPixelRatio();
     const composerTarget = new THREE.WebGLRenderTarget(
-      Math.max(1, Math.floor(size.width * pr)),
-      Math.max(1, Math.floor(size.height * pr)),
+      Math.max(1, Math.floor(size.width)),
+      Math.max(1, Math.floor(size.height)),
       { type: THREE.HalfFloatType, samples: this.antialias }
     );
     composerTarget.texture.name = "EffectComposer.rt1";
@@ -913,7 +928,7 @@ export class EmbedViewer {
       container.appendChild(this.leftChrome);
     }
 
-    // Settings sit top-right (ViewHelper stays underneath; overlap is fine).
+    // Settings sit top-right; ViewHelper.marginTop clears the gear row.
     if (wantSettingsBar) {
       this.rightChrome = document.createElement("div");
       this.rightChrome.className = "svg3dx-right-chrome";
@@ -956,6 +971,7 @@ export class EmbedViewer {
           onChange: (state) => this.applyUiState(state),
         })
       : null;
+    this.syncViewHelperMargin();
 
     this.displayModeBar = wantDisplayModeBar
       ? new DisplayModeBar(this.leftChrome!, {
@@ -1743,8 +1759,16 @@ export class EmbedViewer {
 
   /** Update Three.js scene clear / backdrop color (hex number or CSS color string). */
   setBackground(color: number | string): void {
-    const bg = new THREE.Color(color);
+    const bg = new THREE.Color();
+    try {
+      if (typeof color === "number") bg.set(color);
+      else bg.setStyle(color);
+    } catch {
+      // Unparseable CSS (e.g. unresolved var()) — keep a readable default.
+      bg.set(0xe8eef2);
+    }
     this.scene.background = bg;
+    this.renderer.setClearColor(bg, 1);
     this.viewHelper.adaptToBackground(bg);
     this.invalidate();
   }
@@ -1920,6 +1944,7 @@ export class EmbedViewer {
     // Hide walk legend immediately if the user turns hints off mid-walk.
     if (!this.operationHintsVisible) this.walkHints?.setVisible(false);
     else if (this.firstPerson?.active) this.walkHints?.setVisible(true);
+    this.syncViewHelperMargin();
 
     this.modelBar?.setVisible(state.modelBar);
     this.paramsBar?.setVisible(state.paramsBar);
@@ -2034,20 +2059,34 @@ export class EmbedViewer {
     return clampAnisotropy(level, this.maxAnisotropy);
   }
 
+  /**
+   * Keep ViewHelper below the top-right settings gear when that chrome is on.
+   */
+  private syncViewHelperMargin(): void {
+    this.viewHelper.marginTop =
+      this.settingsBar && this.uiPrefs.settingsButton
+        ? VIEW_HELPER_SETTINGS_MARGIN_TOP
+        : 0;
+  }
+
   private applyAntialiasSamples(samples: AntialiasLevel): void {
     // Mutating `rt.samples` + dispose/setSize is unreliable across three.js /
     // ANGLE — rebuild both composer targets via reset() so 0/2/4/8 actually differ.
     // Runtime AA (scene + OverlayScenesPass gizmos / ViewHelper) is composer
     // RT MSAA only; canvas MSAA stays off.
+    // Pass CSS-sized RT (same as constructor): reset() does not rewrite
+    // composer._width/_height from the target; setSize then owns device size.
     const w = this.canvasWrap.clientWidth || 1;
     const h = this.canvasWrap.clientHeight || 1;
     const pr = this.renderer.getPixelRatio();
-    const rw = Math.max(1, Math.floor(w * pr));
-    const rh = Math.max(1, Math.floor(h * pr));
-    const rt = new THREE.WebGLRenderTarget(rw, rh, {
-      type: THREE.HalfFloatType,
-      samples,
-    });
+    const rt = new THREE.WebGLRenderTarget(
+      Math.max(1, Math.floor(w)),
+      Math.max(1, Math.floor(h)),
+      {
+        type: THREE.HalfFloatType,
+        samples,
+      }
+    );
     rt.texture.name = "EffectComposer.rt1";
     this.composer.reset(rt);
     this.composer.setPixelRatio(pr);
@@ -3171,9 +3210,20 @@ export class EmbedViewer {
     this.scene.environment = null;
     this.envMap?.dispose();
     this.envMap = null;
+    // Composer owns HalfFloat MSAA targets; free them before the renderer so
+    // Browse/Edit HMR remounts do not leak GPU memory across recreations.
+    for (const pass of this.composer?.passes ?? []) {
+      pass.dispose?.();
+    }
+    this.composer?.dispose();
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
     this.kernelHost.replaceChildren();
     this.stage.remove();
-    this.container.classList.remove(VIEWER_ROOT_CLASS);
+    // Shared host: a newer ensureViewer may already have mounted another stage
+    // — only drop the root class when this was the last one.
+    if (!this.container.querySelector(".svg3dx-stage")) {
+      this.container.classList.remove(VIEWER_ROOT_CLASS);
+    }
   }
 }

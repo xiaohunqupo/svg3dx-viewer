@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Demand-driven render loop: every scheduled `tick()` paints again. Idle savings only skip *scheduling* the next frame (not paint after `invalidate`), so selection outline, gizmo drag, param updates, and double-click camera moves redraw immediately
+- ViewHelper + TransformControls overlays: composite in `OverlayScenesPass` before `OutputPass` (RT MSAA + linear alpha). Drawing them after OutputPass onto the canvas blended transparent gizmos in sRGB (washed / jagged). Supersedes the 0.2.16 “skip composer / canvas MSAA” note — the beauty path always stays on EffectComposer so opacity matches AA 0/2/4/8
+- ViewHelper clears the settings-gear row (`marginTop` includes gear + frame border); HiDPI viewport restore no longer double-scales the OutputPass blit; EffectComposer initial / AA-rebuild targets stay CSS-sized so passes are not briefly allocated at `pixelRatio²`
 
 ## [0.2.16] - 2026-12-15
 

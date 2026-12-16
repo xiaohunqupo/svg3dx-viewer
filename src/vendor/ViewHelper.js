@@ -132,8 +132,9 @@ class ViewHelper extends Object3D {
 			// When an EffectComposer RT is bound, setViewport no longer multiplies
 			// by devicePixelRatio (target is already in device pixels). Scale CSS
 			// panel coords so the gizmo stays the same corner size as on canvas.
-			// Restore from the RT's own viewport (device px) — getViewport() still
-			// returns the CSS _viewport and would shrink the composer target.
+			// Restore the logical (_viewport) size, then rebind the RT so GL uses
+			// rt.viewport — never write device-pixel coords back through
+			// setViewport or OutputPass will multiply by pixelRatio again.
 			const rt = renderer.getRenderTarget();
 			const scale = rt === null ? 1 : renderer.getPixelRatio();
 
@@ -144,15 +145,8 @@ class ViewHelper extends Object3D {
 
 			renderer.render( this, orthoCamera );
 
-			if ( rt ) {
-
-				renderer.setViewport( rt.viewport );
-
-			} else {
-
-				renderer.setViewport( viewport.x, viewport.y, viewport.z, viewport.w );
-
-			}
+			renderer.setViewport( viewport.x, viewport.y, viewport.z, viewport.w );
+			if ( rt ) renderer.setRenderTarget( rt );
 
 		};
 
