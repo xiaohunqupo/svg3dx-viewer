@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- ViewHelper settings-gear top inset default reduced from full gear row (`40`) to `12` (regions may still overlap); hosts can override via `viewHelperMarginTop` / `setViewHelperMarginTop`
+
 ## [0.2.20] - 2026-12-17
 
 Depends on `svg3dx-ffi-wasm@^0.2.13`.

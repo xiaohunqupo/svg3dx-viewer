@@ -68,6 +68,7 @@ API：`createViewer` / `loadSvg` / `setParams` / `getParams` / `setModel` / `Par
 - `modelBar` — 左上角 Model 下拉
 - `paramsBar` — Model 下方可折叠 Params（改参立刻重评）
 - `viewHelper` — 右上角方位控件
+- `viewHelperMarginTop` — 设置齿轮下方预留的 CSS px（默认 `12`；`0` 贴顶）
 
 ## 许可证
 

@@ -125,11 +125,12 @@ const PLANE_SCREEN_FRACTION = 0.55;
 /** AxesHelper length vs plane half-extent (>1 → tips past the plane edge). */
 const AXES_OVER_PLANE_HALF = 1.15;
 /**
- * CSS px reserved above ViewHelper when the settings gear is shown
- * (`rightChrome` top:10px + 28px gear button).
+ * Default CSS px reserved above ViewHelper when the settings gear is shown.
+ * Intentionally less than a full gear row (10+28+2) so the gizmo stays compact;
+ * axis discs sit below the gear and the regions may still overlap.
+ * Hosts override via `viewHelperMarginTop`.
  */
-/** rightChrome top:10 + gear 28 + settings frame 1px border ×2. */
-const VIEW_HELPER_SETTINGS_MARGIN_TOP = 10 + 28 + 2;
+const VIEW_HELPER_SETTINGS_MARGIN_TOP = 12;
 
 export interface CreateViewerOptions {
   /** Mount param panel into this element (optional). */
@@ -187,6 +188,12 @@ export interface CreateViewerOptions {
    * When false, the helper is not rendered and its clicks are ignored.
    */
   viewHelper?: boolean;
+  /**
+   * Extra CSS px above ViewHelper while the settings gear is visible
+   * (default `12`). Use `0` to flush top-right; raise if a host chrome
+   * needs more clearance. Ignored when `viewHelper` / settings gear is off.
+   */
+  viewHelperMarginTop?: number;
   /**
    * Handle ViewHelper gizmo clicks (default true).
    * Set false when a host (e.g. studio interact) owns pointer routing.
@@ -366,6 +373,8 @@ export class EmbedViewer {
   private gpuProfile: GpuQualityProfile | null = null;
   private locale: ViewerLocale;
   private viewHelperClickEnabled = true;
+  /** Applied when settings gear is on; hosts set via options / `setViewHelperMarginTop`. */
+  private viewHelperMarginTop = VIEW_HELPER_SETTINGS_MARGIN_TOP;
   private raf = 0;
   private resizeRaf = 0;
   /**
@@ -700,6 +709,9 @@ export class EmbedViewer {
 
     // Official three.js editor-style XYZ orientation gizmo (top-right).
     this.viewHelperVisible = options.viewHelper !== false;
+    if (typeof options.viewHelperMarginTop === "number") {
+      this.viewHelperMarginTop = Math.max(0, options.viewHelperMarginTop);
+    }
     this.renderer.autoClear = false;
     this.viewHelper = new ViewHelper(this.camera, this.renderer.domElement);
     this.viewHelper.center = this.controls.target;
@@ -948,7 +960,7 @@ export class EmbedViewer {
       this.root.appendChild(this.leftChrome);
     }
 
-    // Settings sit top-right; ViewHelper.marginTop clears the gear row.
+    // Settings sit top-right; ViewHelper.marginTop nudges below the gear.
     if (wantSettingsBar) {
       this.rightChrome = document.createElement("div");
       this.rightChrome.className = "svg3dx-right-chrome";
@@ -2149,13 +2161,21 @@ export class EmbedViewer {
   }
 
   /**
-   * Keep ViewHelper below the top-right settings gear when that chrome is on.
+   * Keep ViewHelper slightly below the top-right settings gear when that chrome is on.
+   * Hosts can change the inset with `setViewHelperMarginTop` / `viewHelperMarginTop`.
    */
   private syncViewHelperMargin(): void {
     this.viewHelper.marginTop =
       this.settingsBar && this.uiPrefs.settingsButton
-        ? VIEW_HELPER_SETTINGS_MARGIN_TOP
+        ? this.viewHelperMarginTop
         : 0;
+  }
+
+  /** Extra CSS px above ViewHelper while the settings gear is visible. */
+  setViewHelperMarginTop(px: number): void {
+    this.viewHelperMarginTop = Math.max(0, px);
+    this.syncViewHelperMargin();
+    this.invalidate();
   }
 
   private applyAntialiasSamples(samples: AntialiasLevel): void {
