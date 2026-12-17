@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.18] - 2026-12-17
+
+Depends on `svg3dx-ffi-wasm@^0.2.12`.
+
 ### Changed
 
 - `createViewer` mounts an owned `.svg3dx-viewer-root` **inside** the host container (stage, chrome, progress). Hosts may rewrite the mount node's `className` without losing settings/params chrome CSS
@@ -257,6 +261,7 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.18]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.17...v0.2.18
 [0.2.17]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.16...v0.2.17
 [0.2.16]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.15...v0.2.16
 [0.2.15]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.14...v0.2.15
