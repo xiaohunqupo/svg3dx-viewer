@@ -1598,6 +1598,10 @@ export class EmbedViewer {
     this.animNestedParamOverrides = {};
     this.animNestedScopedOverrides = {};
     this.animation.clear();
+    // Drop the prior document's continuous RAF immediately so a static
+    // follow-up load does not keep painting while reload is in flight.
+    this.setContinuousRender(false);
+    this.clearAnimHeartbeat();
     return this.reload({ fitCamera: options.fitCamera !== false });
   }
 
@@ -2703,8 +2707,14 @@ export class EmbedViewer {
       this.animScopedOverrides = {};
       this.animNestedParamOverrides = {};
       this.animNestedScopedOverrides = {};
+      // Hard load must restore demand-render when the new doc has no SMIL.
+      // Leaving continuousRender stuck true after an animated→static switch
+      // keeps RAF + paint running while idle (browse GPU leak).
       if (this.animation.hasAnimations) {
         this.setContinuousRender(true);
+      } else {
+        this.setContinuousRender(false);
+        this.clearAnimHeartbeat();
       }
     } else if (!this.animation.hasAnimations && tracks.length) {
       // First time we see animations without a prior reset (e.g. hot path).
@@ -2713,6 +2723,10 @@ export class EmbedViewer {
     } else {
       // Keep clock; refresh ids / timing from the latest eval.
       this.animation.replaceTracks(tracks);
+      if (!this.animation.hasAnimations) {
+        this.setContinuousRender(false);
+        this.clearAnimHeartbeat();
+      }
     }
     this.animation.bindTransforms(this.viewer.root);
     // Re-apply samples after bind (paused scrub / soft applySvg must not
