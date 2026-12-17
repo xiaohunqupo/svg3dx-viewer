@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `createViewer` mounts an owned `.svg3dx-viewer-root` **inside** the host container (stage, chrome, progress). Hosts may rewrite the mount node's `className` without losing settings/params chrome CSS
+
+### Fixed
+
+- CSS hide/show (`visibility:hidden` / `display:none` on the container or an ancestor): skip discarded paints while hidden and automatically `resize` + redraw on reveal (IntersectionObserver alone cannot see `visibility:hidden`)
+- First layout growth from ~0×0 forces a resize/redraw path so warm mounts that later gain size do not stay on a tiny RT
+
 ## [0.2.17] - 2026-12-16
 
 Depends on `svg3dx-ffi-wasm@^0.2.12`.

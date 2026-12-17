@@ -1,7 +1,11 @@
 /** Shared overlay chrome tokens (Model / Params bars). Hosts can override via CSS vars. */
 const STYLE_ID = "svg3dx-viewer-chrome-styles";
 
-/** Stable root class added to the `createViewer` container / standalone ParamPanel. */
+/**
+ * Stable root class for chrome CSS scope.
+ * `createViewer` puts this on an owned child inside the host container;
+ * `ParamPanel` still carries it on its own element.
+ */
 export const VIEWER_ROOT_CLASS = "svg3dx-viewer-root";
 
 const CSS = `

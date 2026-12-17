@@ -105,6 +105,7 @@ export {
   ensureChromeStyles,
   VIEWER_ROOT_CLASS,
 } from "./chromeStyles.js";
+export { isCssPresented } from "./cssPresentation.js";
 export {
   chromeStrings,
   detectViewerLocale,

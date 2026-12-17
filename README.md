@@ -71,7 +71,14 @@ Viewport chrome is toggleable (on by default):
 - `paramsBar` — collapsible Params under Model (edits re-evaluate immediately)
 - `viewHelper` — top-right orientation gizmo
 
-Chrome CSS is scoped under `.svg3dx-viewer-root` (added to the `createViewer` container). Theme via `--svg3dx-chrome-*` (studio maps these to TDesign `--td-*`); viewer does not ship TDesign.
+Chrome CSS is scoped under `.svg3dx-viewer-root`, which `createViewer` creates **inside** the host container (not on the container itself). Theme via `--svg3dx-chrome-*` (studio maps these to TDesign `--td-*`); viewer does not ship TDesign.
+
+### Embedding notes
+
+- The mount node is yours: change `className`, `visibility`, or `display` freely. Vue/React class patches will not strip chrome styles.
+- `visibility:hidden` / `display:none` warm-up is supported. When the host (or an ancestor) becomes presented again, the viewer resizes and redraws so the WebGL buffer is not left blank.
+- Loading skeletons / overlays are optional and host-owned; stack them above the mount node if you want.
+- Set `--svg3dx-chrome-*` on the mount node or any ancestor.
 
 ## License
 

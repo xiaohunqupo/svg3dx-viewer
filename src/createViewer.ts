@@ -54,6 +54,7 @@ import {
   savePersistedViewerUi,
 } from "./viewerUiPersistence.js";
 import { ensureChromeStyles, VIEWER_ROOT_CLASS } from "./chromeStyles.js";
+import { isCssPresented } from "./cssPresentation.js";
 import {
   detectViewerLocale,
   type ViewerLocale,
@@ -309,6 +310,11 @@ export class EmbedViewer {
     this.invalidate();
   }
 
+  /**
+   * Viewer-owned chrome / stage wrapper. Hosts may rewrite `container.className`
+   * (Vue/React); CSS for settings/params is scoped under this node instead.
+   */
+  private root: HTMLElement;
   private stage: HTMLElement;
   private canvasWrap: HTMLElement;
   private kernelHost: HTMLElement;
@@ -378,6 +384,14 @@ export class EmbedViewer {
   private canvasInView = true;
   private canvasIo: IntersectionObserver | null = null;
   private onDocVisibility: (() => void) | null = null;
+  /**
+   * Host hid us with CSS (`visibility:hidden` / `display:none` on container or
+   * an ancestor). Drawing buffer may be discarded — paint again on reveal.
+   */
+  private pendingRevealPaint = false;
+  private cssPresented = true;
+  private revealWatchRaf = 0;
+  private presentationMo: MutationObserver | null = null;
   private readonly animFrustum = new THREE.Frustum();
   private readonly animProjScreen = new THREE.Matrix4();
   private readonly animBounds = new THREE.Box3();
@@ -502,14 +516,20 @@ export class EmbedViewer {
     this.locale = options.locale ?? detectViewerLocale();
 
     container.style.position = container.style.position || "relative";
-    container.classList.add(VIEWER_ROOT_CLASS);
     ensureChromeStyles();
+
+    // Owned root: host may freely patch container className / visibility.
+    this.root = document.createElement("div");
+    this.root.className = VIEWER_ROOT_CLASS;
+    this.root.style.cssText =
+      "position:absolute;inset:0;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;";
+    container.appendChild(this.root);
 
     this.stage = document.createElement("div");
     this.stage.className = "svg3dx-stage";
     this.stage.style.cssText =
       "position:absolute;inset:0;display:flex;flex-direction:row;min-width:0;min-height:0;overflow:hidden;";
-    container.appendChild(this.stage);
+    this.root.appendChild(this.stage);
 
     // Progress element is mounted at the end of the constructor so it stacks
     // above left chrome / canvas (see mountLoadProgress).
@@ -925,7 +945,7 @@ export class EmbedViewer {
         "pointer-events:none",
       ].join(";");
       // Overlay the whole stage so chrome stays visible in kernel-only mode.
-      container.appendChild(this.leftChrome);
+      this.root.appendChild(this.leftChrome);
     }
 
     // Settings sit top-right; ViewHelper.marginTop clears the gear row.
@@ -944,7 +964,7 @@ export class EmbedViewer {
         "max-width:min(16rem, calc(100% - 20px))",
         "pointer-events:none",
       ].join(";");
-      container.appendChild(this.rightChrome);
+      this.root.appendChild(this.rightChrome);
     }
 
     this.settingsBar = wantSettingsBar
@@ -1012,23 +1032,33 @@ export class EmbedViewer {
     ro.observe(this.stage);
     (this as unknown as { _ro: ResizeObserver })._ro = ro;
 
-    this.bindAnimVisibilityObservers();
+    this.bindPresentationObservers();
 
     this.resize();
     this.mountLoadProgress();
+    this.cssPresented = isCssPresented(this.container);
+    if (!this.cssPresented) {
+      this.pendingRevealPaint = true;
+      this.scheduleRevealWatch();
+    }
     // Demand-driven: idle static scenes do not keep a RAF loop alive.
     this.invalidate();
   }
 
-  /** Pause continuous anim ticks when the tab/canvas is not visible. */
-  private bindAnimVisibilityObservers(): void {
+  /**
+   * Intersection / tab visibility + CSS hide/show (visibility/display on the
+   * host or ancestors). IO alone cannot see `visibility:hidden`.
+   */
+  private bindPresentationObservers(): void {
     if (typeof IntersectionObserver !== "undefined") {
       this.canvasIo = new IntersectionObserver(
         (entries) => {
-          const hit = entries.some((e) => e.isIntersecting && e.intersectionRatio > 0);
+          const hit = entries.some(
+            (e) => e.isIntersecting && e.intersectionRatio > 0
+          );
           const was = this.canvasInView;
           this.canvasInView = hit;
-          if (hit && !was && this.animation.isPlaying) this.invalidate();
+          if (hit && !was) this.handlePresentationPossiblyChanged();
         },
         { threshold: 0 }
       );
@@ -1036,10 +1066,66 @@ export class EmbedViewer {
     }
     if (typeof document !== "undefined") {
       this.onDocVisibility = () => {
-        if (!document.hidden && this.animation.isPlaying) this.invalidate();
+        this.handlePresentationPossiblyChanged();
       };
       document.addEventListener("visibilitychange", this.onDocVisibility);
     }
+    if (typeof MutationObserver !== "undefined") {
+      this.presentationMo = new MutationObserver(() => {
+        this.handlePresentationPossiblyChanged();
+      });
+      this.presentationMo.observe(this.container, {
+        attributes: true,
+        attributeFilter: ["class", "style", "hidden"],
+      });
+    }
+  }
+
+  /** Re-check CSS presentation; reveal → resize + paint when needed. */
+  private handlePresentationPossiblyChanged(): void {
+    const presented = isCssPresented(this.container);
+    const was = this.cssPresented;
+    this.cssPresented = presented;
+    if (presented && (!was || this.pendingRevealPaint)) {
+      this.paintAfterReveal();
+      return;
+    }
+    if (!presented) {
+      this.pendingRevealPaint = true;
+      this.scheduleRevealWatch();
+    }
+  }
+
+  /**
+   * While CSS-hidden (or pending a reveal paint), poll presentation cheaply.
+   * Catches ancestor class toggles that MutationObserver on `container` misses.
+   */
+  private scheduleRevealWatch(): void {
+    if (this.revealWatchRaf) return;
+    const pump = () => {
+      this.revealWatchRaf = 0;
+      if (isCssPresented(this.container)) {
+        this.cssPresented = true;
+        if (this.pendingRevealPaint) this.paintAfterReveal();
+        return;
+      }
+      this.cssPresented = false;
+      this.pendingRevealPaint = true;
+      this.revealWatchRaf = requestAnimationFrame(pump);
+    };
+    this.revealWatchRaf = requestAnimationFrame(pump);
+  }
+
+  private paintAfterReveal(): void {
+    this.pendingRevealPaint = false;
+    if (this.revealWatchRaf) {
+      cancelAnimationFrame(this.revealWatchRaf);
+      this.revealWatchRaf = 0;
+    }
+    this.resize();
+    // resize() paints when size changes; force a frame when size was stable
+    // under visibility:hidden (common warm-mount path).
+    this.renderNow();
   }
 
   private mountLoadProgress(): void {
@@ -1050,8 +1136,8 @@ export class EmbedViewer {
     this.progressFill = document.createElement("div");
     this.progressFill.className = "svg3dx-load-progress__fill";
     this.progressTrack.appendChild(this.progressFill);
-    // Last child of the host → above stage / left chrome.
-    this.container.appendChild(this.progressTrack);
+    // Last child of the owned root → above stage / left chrome.
+    this.root.appendChild(this.progressTrack);
   }
 
   /**
@@ -2833,6 +2919,8 @@ export class EmbedViewer {
     const h = this.canvasWrap.clientHeight || 1;
     const prev = this.lastCssSize;
     const sizeUnchanged = w === prev.w && h === prev.h;
+    const gainedLayout =
+      (prev.w < 2 || prev.h < 2) && w >= 2 && h >= 2;
     if (sizeUnchanged) {
       if (this.pendingFit && w >= 32 && h >= 32) {
         this.pendingFit = false;
@@ -2859,7 +2947,8 @@ export class EmbedViewer {
     this.composer.setSize(w, h);
     const shouldRefit =
       (this.pendingFit && w >= 32 && h >= 32) ||
-      (this.autoFit && w >= 32 && h >= 32 && aspectDelta > 0.08);
+      (this.autoFit && w >= 32 && h >= 32 && aspectDelta > 0.08) ||
+      (gainedLayout && this.autoFit && w >= 32 && h >= 32);
     if (shouldRefit) {
       this.pendingFit = false;
       this.viewer.fitCamera(
@@ -2882,6 +2971,15 @@ export class EmbedViewer {
   }
 
   private paint(): void {
+    // CSS-hidden hosts: skip (buffer would be discarded) and paint on reveal.
+    if (!isCssPresented(this.container)) {
+      this.cssPresented = false;
+      this.pendingRevealPaint = true;
+      this.scheduleRevealWatch();
+      return;
+    }
+    this.cssPresented = true;
+    this.pendingRevealPaint = false;
     // Ensure full-canvas viewport after ViewHelper (or any pass) may have changed it.
     const el = this.renderer.domElement;
     this.renderer.setViewport(0, 0, el.clientWidth || 1, el.clientHeight || 1);
@@ -3123,10 +3221,16 @@ export class EmbedViewer {
       document.removeEventListener("visibilitychange", this.onDocVisibility);
       this.onDocVisibility = null;
     }
+    this.presentationMo?.disconnect();
+    this.presentationMo = null;
     cancelAnimationFrame(this.raf);
     if (this.resizeRaf) {
       cancelAnimationFrame(this.resizeRaf);
       this.resizeRaf = 0;
+    }
+    if (this.revealWatchRaf) {
+      cancelAnimationFrame(this.revealWatchRaf);
+      this.revealWatchRaf = 0;
     }
     if (this.onPointerDown) {
       this.renderer.domElement.removeEventListener(
@@ -3219,11 +3323,7 @@ export class EmbedViewer {
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     this.kernelHost.replaceChildren();
-    this.stage.remove();
-    // Shared host: a newer ensureViewer may already have mounted another stage
-    // — only drop the root class when this was the last one.
-    if (!this.container.querySelector(".svg3dx-stage")) {
-      this.container.classList.remove(VIEWER_ROOT_CLASS);
-    }
+    // Owned root holds stage / chrome / progress — remove only this instance.
+    this.root.remove();
   }
 }
