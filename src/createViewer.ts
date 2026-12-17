@@ -1634,7 +1634,8 @@ export class EmbedViewer {
 
   /**
    * Update document text + re-evaluate without reframing the camera.
-   * Use when only `<style>` / params changed so the viewport does not "flash".
+   * Prefer an in-session reload + incremental scene patch so transform /
+   * style edits do not wipe the WebGL scene (black flash / viewport jump).
    */
   async applySvg(
     svgText: string,
@@ -1655,10 +1656,8 @@ export class EmbedViewer {
     // Keep user pins that still exist on `:root`; do not re-elevate DOM seeds.
     this.params = pruneOverridesToSeed(this.params, this.seedParams);
     // Soft in-session edit: keep the animation clock (scrub / key-drag / pause).
-    return this.reload({
+    return this.reloadDocumentSoft({
       fitCamera: options.fitCamera === true,
-      soft: true,
-      showProgress: false,
     });
   }
 
@@ -2427,6 +2426,76 @@ export class EmbedViewer {
   }
 
   /**
+   * Soft document-text update: re-parse via `session.reload` and patch the
+   * scene incrementally. Avoids progressive `clear()` that flashes black when
+   * studio commits a gizmo transform or style/param XML edit.
+   * Falls back to full progressive `reload` when no session is available.
+   */
+  private async reloadDocumentSoft(
+    options: { fitCamera?: boolean } = {}
+  ): Promise<EvaluationResult> {
+    this.plainSvg = !isSvg3dxDocument(this.svgText);
+    this.applyDisplayLayout();
+    if (this.plainSvg || !this.svgText) {
+      return this.reload({
+        fitCamera: options.fitCamera === true,
+        soft: true,
+        showProgress: false,
+      });
+    }
+    if (!this.session) {
+      return this.reload({
+        fitCamera: options.fitCamera === true,
+        soft: true,
+        showProgress: false,
+      });
+    }
+    const gen = ++this.reloadGeneration;
+    try {
+      const nestedDocuments = await collectNestedDocuments(this.svgText, {
+        documentBaseUrl: this.documentBaseUrl,
+        assetUrls: this.documentAssetUrls,
+      });
+      if (gen !== this.reloadGeneration) {
+        return this.lastResult ?? emptyEvaluationResult();
+      }
+      this.session.setNestedDocuments(nestedDocuments);
+      this.session.replaceScopedParams(this.animScopedOverrides);
+      this.session.replaceNestedAnimParams(
+        this.animNestedParamOverrides,
+        this.animNestedScopedOverrides
+      );
+      // Sync host pins + anim samples onto the session *before* re-parse so
+      // reload keeps them. Discard this eval — only bind the reload diff.
+      this.session.setParams(this.evalParams());
+      if (gen !== this.reloadGeneration) {
+        return this.lastResult ?? emptyEvaluationResult();
+      }
+      const update = this.session.reload(this.svgText);
+      if (gen !== this.reloadGeneration) {
+        return this.lastResult ?? update.result;
+      }
+      return await this.bindUpdateResult(update, gen, {
+        fitCamera: options.fitCamera === true,
+        soft: true,
+        showProgress: false,
+        incremental: true,
+      });
+    } catch (err) {
+      console.warn(
+        "[svg3dx-viewer] soft document reload failed; reopening",
+        err
+      );
+      this.disposeSession();
+      return this.reload({
+        fitCamera: options.fitCamera === true,
+        soft: true,
+        showProgress: false,
+      });
+    }
+  }
+
+  /**
    * Re-evaluate via session without re-parsing XML (params / model / extras).
    * Falls back to full progressive `reload` when no session is available.
    * Soft + no progress by default — in-session updates, not document loads.
@@ -2445,6 +2514,10 @@ export class EmbedViewer {
     const showProgress = options.showProgress === true;
     const soft = options.soft !== false;
     if (!this.session || this.session.svgText !== this.svgText) {
+      // Text already diverged (host wrote SVG first): soft incremental reopen.
+      if (soft && this.session) {
+        return this.reloadDocumentSoft({ fitCamera: options.fitCamera });
+      }
       return this.reload({ ...options, soft, showProgress });
     }
     const gen = ++this.reloadGeneration;

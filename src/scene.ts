@@ -355,7 +355,13 @@ export class Svg3dxViewer {
     result: EvaluationResult,
     modeOverride?: string
   ): boolean {
-    if (!changes.length) return false;
+    // Empty diff = geometry unchanged; keep the live scene (do not fall back
+    // to fromResult → clear, which flashes black on soft document edits).
+    if (!changes.length) {
+      this.adoptNestedMap(result);
+      this.textures.syncFromDescs(result.textures);
+      return true;
+    }
     this.adoptNestedMap(result);
     const model = resolveActiveModel(result);
     const mode = modeOverride ?? model?.mode ?? "solid";

@@ -86,4 +86,24 @@ describe("Svg3dxViewer.applyUpdateChanges in-place", () => {
 
     viewer.clear();
   });
+
+  it("empty changes keep the live scene (no wipe)", () => {
+    const viewer = new Svg3dxViewer(new THREE.Scene());
+    const group = buildThreeObject(mainGroup(10), "solid", "defs:main");
+    expect(group).toBeTruthy();
+    group!.userData.svg3dxGroupId = "main";
+    viewer.root.add(group!);
+    const before = findByNodeId(viewer.root, "main/box:0");
+    expect(before).toBeTruthy();
+
+    const result: EvaluationResult = {
+      instructions: [mainGroup(10)],
+      models: [],
+      active_model: null,
+      warnings: [],
+    };
+    expect(viewer.applyUpdateChanges([], result)).toBe(true);
+    expect(findByNodeId(viewer.root, "main/box:0")).toBe(before);
+    viewer.clear();
+  });
 });

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.20] - 2026-12-17
+
+Depends on `svg3dx-ffi-wasm@^0.2.13`.
+
+### Fixed
+
+- Soft `applySvg` (studio transform commit / style-param XML edits) re-parses via session reload and patches the scene incrementally instead of progressive `clear()`, removing the black flash / viewport-jump feel
+- Empty `NodeChange` diffs from incremental updates keep the live scene (no `fromResult` wipe)
+
 ## [0.2.19] - 2026-12-17
 
 Depends on `svg3dx-ffi-wasm@^0.2.12`.
@@ -269,6 +278,7 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.20]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.19...v0.2.20
 [0.2.19]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.18...v0.2.19
 [0.2.18]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.17...v0.2.18
 [0.2.17]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.16...v0.2.17
