@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.19] - 2026-12-17
+
+Depends on `svg3dx-ffi-wasm@^0.2.12`.
+
+### Fixed
+
+- Stop continuous RAF and clear the animation heartbeat when a document has no SMIL animations, fixing an idle GPU leak after animated→static switches or reloads
+
 ## [0.2.18] - 2026-12-17
 
 Depends on `svg3dx-ffi-wasm@^0.2.12`.
@@ -261,6 +269,7 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.19]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.18...v0.2.19
 [0.2.18]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.17...v0.2.18
 [0.2.17]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.16...v0.2.17
 [0.2.16]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.15...v0.2.16
