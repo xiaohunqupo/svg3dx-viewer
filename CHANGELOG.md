@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.21] - 2026-12-17
+
+Depends on `svg3dx-ffi-wasm@^0.2.13`.
+
+### Added
+
+- `viewHelperMarginTop` option and `setViewHelperMarginTop` API
+
 ### Changed
 
 - ViewHelper settings-gear top inset default reduced from full gear row (`40`) to `12` (regions may still overlap); hosts can override via `viewHelperMarginTop` / `setViewHelperMarginTop`
@@ -282,6 +290,7 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.21]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.20...v0.2.21
 [0.2.20]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.19...v0.2.20
 [0.2.19]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.18...v0.2.19
 [0.2.18]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.17...v0.2.18
