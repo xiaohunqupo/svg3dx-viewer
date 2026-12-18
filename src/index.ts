@@ -113,6 +113,14 @@ export {
 export { Svg3dxViewer } from "./scene.js";
 export { buildThreeObject } from "./primitive.js";
 export {
+  SVG3DX_CONSTRUCT_LIVE,
+  isConstructLiveKind,
+  patchConstructSectionTransform,
+  buildConstructSolidParts,
+  refreshConstructSectionTransform,
+} from "./liveConstruct.js";
+export type { ConstructLiveData, ConstructSolidParts } from "./liveConstruct.js";
+export {
   GLTF_Y_UP_TO_Z_UP,
   SVG3DX_GLTF_PENDING,
   SVG3DX_GLTF_INSTANCE,

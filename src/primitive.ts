@@ -4,19 +4,15 @@ import type { SceneBuildHooks } from "./sceneBuild.js";
 import { mat4x3ToMatrix4 } from "./transform.js";
 import { buildBoolOp } from "./bool.js";
 import { getPickData, remapAsModelUse, setPickData } from "./pick.js";
-import { buildPipeGeometry, buildSweepGeometry } from "./sweep.js";
+import { buildPipeGeometry } from "./sweep.js";
 import {
   buildArcGeometry,
   buildLineGeometry,
   buildPathGeometry,
 } from "./curves.js";
 import {
-  buildExtrudeGeometry,
-  buildLoftGeometry,
   buildPrismGeometry,
   buildPyramidGeometry,
-  buildRevolveGeometry,
-  buildRevolveSectionOpenCurveGeometries,
   buildSectionFaceGeometry,
   buildSectionOpenCurveGeometries,
 } from "./solids.js";
@@ -30,6 +26,12 @@ import {
 import { applyModelDisplayMode } from "./creaseEdges.js";
 import { SVG3DX_GLTF_PENDING, type GltfPendingData } from "./gltf.js";
 import { resolveActiveModel } from "./model.js";
+import {
+  buildConstructSolidParts,
+  isConstructLiveKind,
+  SVG3DX_CONSTRUCT_LIVE,
+  type ConstructLiveData,
+} from "./liveConstruct.js";
 
 let warnedInstancePlaceholder = false;
 let warnedMissingNested = false;
@@ -400,6 +402,15 @@ export function buildThreeObject(
             nodeId: inst.node_id,
           });
         }
+        if (isConstructLiveKind(inst.kind)) {
+          const live: ConstructLiveData = {
+            kind: inst.kind,
+            params: inst.params,
+            styles: inst.styles,
+            mode,
+          };
+          obj.userData[SVG3DX_CONSTRUCT_LIVE] = live;
+        }
         hooks.afterObjectBuilt?.(obj, inst);
       }
       return obj;
@@ -539,8 +550,21 @@ export function buildPrimitive(
   library: MaterialLibrary = new Map()
 ): THREE.Object3D | null {
   let geometry: THREE.BufferGeometry | null = null;
-  /** Open section SVG curves drawn as stroke wires alongside the solid. */
-  let openCurveGeoms: THREE.BufferGeometry[] = [];
+
+  if (isConstructLiveKind(kind)) {
+    const parts = buildConstructSolidParts(kind, params);
+    if (!parts) return null;
+    const hasVertexColors = !!parts.geometry.getAttribute("color");
+    const solid = meshFromGeometry(
+      parts.geometry,
+      transform,
+      mode,
+      styles,
+      library,
+      hasVertexColors
+    );
+    return attachOpenCurveLines(solid, parts.openCurves, styles, library);
+  }
 
   switch (kind) {
     case "box": {
@@ -764,70 +788,6 @@ export function buildPrimitive(
         library
       );
     }
-    case "extrude":
-    case "polylinestretch": {
-      const extrudeLen = num(param(params, "length"), 1);
-      if (!isPositive(extrudeLen)) return null;
-      geometry = buildExtrudeGeometry(
-        param(params, "section"),
-        param(params, "dir"),
-        extrudeLen
-      );
-      if (!geometry) return null;
-      openCurveGeoms = buildSectionOpenCurveGeometries(param(params, "section"));
-      break;
-    }
-    case "loft": {
-      geometry = buildLoftGeometry(
-        param(params, "sections"),
-        param(params, "solid"),
-        param(params, "blend"),
-        param(params, "path")
-      );
-      if (!geometry) return null;
-      {
-        const sectionsVal = param(params, "sections");
-        if (Array.isArray(sectionsVal)) {
-          openCurveGeoms = [];
-          for (const sec of sectionsVal) {
-            openCurveGeoms.push(
-              ...buildSectionOpenCurveGeometries(sec as Value)
-            );
-          }
-        }
-      }
-      break;
-    }
-    case "revolve": {
-      // Axis = body +Z; section pose/transform relative to body; plane must ∥ Z.
-      // angle=0 is degenerate (builder returns null).
-      geometry = buildRevolveGeometry(
-        param(params, "section"),
-        num(param(params, "angle"), 360),
-        param(params, "solid")
-      );
-      if (!geometry) return null;
-      openCurveGeoms = buildRevolveSectionOpenCurveGeometries(
-        param(params, "section")
-      );
-      break;
-    }
-    case "sweep": {
-      geometry = buildSweepGeometry(
-        param(params, "section"),
-        param(params, "path"),
-        param(params, "refDir"),
-        param(params, "solid"),
-        param(params, "outerCorner"),
-        param(params, "innerCorner"),
-        param(params, "outerCornerRadius"),
-        param(params, "innerCornerRadius"),
-        param(params, "miterLimit")
-      );
-      if (!geometry) return null;
-      openCurveGeoms = buildSectionOpenCurveGeometries(param(params, "section"));
-      break;
-    }
     case "pipe": {
       const outerR = num(param(params, "radius"), 1);
       if (!isPositive(outerR)) return null;
@@ -866,7 +826,7 @@ export function buildPrimitive(
   }
 
   const hasVertexColors = !!geometry.getAttribute("color");
-  const solid = meshFromGeometry(
+  return meshFromGeometry(
     geometry,
     transform,
     mode,
@@ -874,7 +834,6 @@ export function buildPrimitive(
     library,
     hasVertexColors
   );
-  return attachOpenCurveLines(solid, openCurveGeoms, styles, library);
 }
 
 /** Standalone section: closed faces + open stroke wires under one transform. */
@@ -899,9 +858,11 @@ function buildSectionObject(
     const mesh = new THREE.Mesh(face, material);
     group.add(applyModelDisplayMode(mesh, mode, appearance));
   }
-  const lineMat = toThreeLineMaterial(appearance);
   for (const geom of opens) {
-    group.add(new THREE.Line(geom, lineMat));
+    // Own material per line so dispose on rebuild/refresh is safe.
+    const line = new THREE.Line(geom, toThreeLineMaterial(appearance));
+    line.userData.svg3dxSectionOpenCurve = true;
+    group.add(line);
   }
   group.applyMatrix4(mat4x3ToMatrix4(transform));
   return group;
@@ -915,10 +876,11 @@ function attachOpenCurveLines(
 ): THREE.Object3D {
   if (!geoms.length) return solid;
   const appearance = resolveAppearance(styles, library);
-  const lineMat = toThreeLineMaterial(appearance);
   // Parent lines under the solid so they share the construct transform.
+  // Own material per line so dispose on rebuild/refresh is safe.
   for (const geom of geoms) {
-    const line = new THREE.Line(geom, lineMat);
+    const line = new THREE.Line(geom, toThreeLineMaterial(appearance));
+    line.userData.svg3dxSectionOpenCurve = true;
     solid.add(line);
   }
   return solid;
