@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { Value } from "./types.js";
-import { parseSectionShapes2D } from "./section.js";
+import { parseSectionProfiles2D } from "./section.js";
 import { pathToPoints } from "./curves.js";
 import { ensurePlanarUvs, triangulatePolygon3D } from "./triangulate.js";
 import { flattenNumbers, pointsFromValue } from "./valuePoints.js";
@@ -10,13 +10,18 @@ export { pointsFromValue } from "./valuePoints.js";
 export type Profile2D = {
   /** Closed ring in section (u,v); first point is NOT repeated. */
   ring: THREE.Vector2[];
+  /** Inner hole rings (fill-rule); empty when solid. */
+  holes?: THREE.Vector2[][];
 };
 
-/** All closed 2D section rings from a core `section` map. */
+/** All closed 2D section profiles from a core `section` map (holes via fill-rule). */
 export function parseProfiles(section: Value | undefined): Profile2D[] {
-  return parseSectionShapes2D(section)
-    .filter((sec) => sec.ring.length >= 3 && sec.closed !== false)
-    .map((sec) => ({ ring: sec.ring }));
+  return parseSectionProfiles2D(section)
+    .filter((p) => p.outer.points.length >= 3)
+    .map((p) => ({
+      ring: p.outer.points,
+      holes: p.holes.map((h) => h.points).filter((r) => r.length >= 3),
+    }));
 }
 
 /** First closed 2D section ring from a core `section` map. */
@@ -1045,9 +1050,10 @@ function appendTriangulatedCap(
   positions: number[],
   normals: number[],
   indices: number[],
-  flip = false
+  flip = false,
+  holes: THREE.Vector3[][] = []
 ): void {
-  const tris = triangulatePolygon3D(ring, normal);
+  const tris = triangulatePolygon3D(ring, normal, holes);
   for (const tri of tris) {
     const [a, b, c] = flip ? [tri[0]!, tri[2]!, tri[1]!] : tri;
     appendFlatTri(a!, b!, c!, positions, normals, indices);
@@ -1121,6 +1127,7 @@ function buildSweepGeometryOne(
   if (frames.length < 2) return null;
 
   const ring = profile.ring;
+  const holeRings = profile.holes ?? [];
   const slots = buildSlots(
     frames,
     ring,
@@ -1136,12 +1143,35 @@ function buildSweepGeometryOne(
 
   appendSlottedSideStrips(slots, ring, positions, normals, indices);
 
+  const holeSlotSets = holeRings.map((hr) =>
+    buildSlots(frames, hr, sides.outer, sides.inner, miterLimit)
+  );
+  for (let hi = 0; hi < holeSlotSets.length; hi++) {
+    const hs = holeSlotSets[hi]!;
+    if (hs.length < 2) continue;
+    appendSlottedSideStrips(hs, holeRings[hi]!, positions, normals, indices);
+  }
+
   if (solid) {
     const s0 = slots[0]!;
     const n0 = s0.frame.t.clone().negate();
-    appendTriangulatedCap(s0.pos, n0, positions, normals, indices);
+    const hole0 = holeSlotSets
+      .map((hs) => hs[0]?.pos)
+      .filter((p): p is THREE.Vector3[] => !!p && p.length >= 3);
+    appendTriangulatedCap(s0.pos, n0, positions, normals, indices, false, hole0);
     const sN = slots[slots.length - 1]!;
-    appendTriangulatedCap(sN.pos, sN.frame.t, positions, normals, indices);
+    const holeN = holeSlotSets
+      .map((hs) => hs[hs.length - 1]?.pos)
+      .filter((p): p is THREE.Vector3[] => !!p && p.length >= 3);
+    appendTriangulatedCap(
+      sN.pos,
+      sN.frame.t,
+      positions,
+      normals,
+      indices,
+      false,
+      holeN
+    );
   }
 
   if (positions.length === 0) return null;

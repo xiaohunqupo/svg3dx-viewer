@@ -1,11 +1,19 @@
 import * as THREE from "three";
 import type { Value } from "./types.js";
+import {
+  classifyProfiles2D,
+  parseFillRule,
+  type Profile2D,
+} from "./profile.js";
 
 export type Section2D = {
   /** Closed or open polyline in section (u,v); first ≠ last when closed. */
   ring: THREE.Vector2[];
   closed: boolean;
 };
+
+/** Closed profile with optional holes (after fill-rule classification). */
+export type SectionProfile2D = Profile2D & { tag: string };
 
 type Pose = {
   origin: THREE.Vector3;
@@ -701,6 +709,43 @@ export function parseSectionShapes2D(
   return out;
 }
 
+/**
+ * SVG shapes → profiles with holes (path subpaths + fill-rule).
+ * Sibling tags remain independent profiles (islands).
+ */
+export function parseSectionProfiles2D(
+  sectionVal: Value | undefined,
+  circleSegs = 32
+): SectionProfile2D[] {
+  const map = asMap(sectionVal);
+  if (!map) return [];
+  const shapes = map.shapes;
+  if (!Array.isArray(shapes) || shapes.length === 0) return [];
+  const out: SectionProfile2D[] = [];
+  for (const raw of shapes) {
+    const shape = asMap(raw as Value);
+    if (!shape) continue;
+    const tag = typeof shape.tag === "string" ? shape.tag : "";
+    const fillRule = parseFillRule(shape["fill-rule"]);
+    const polys = shapeToPolylines2D(shape, circleSegs).filter(
+      (p) => p.points.length >= 2
+    );
+    if (polys.length === 0) continue;
+    if (tag === "path") {
+      const classified = classifyProfiles2D(polys, fillRule);
+      if (classified.length > 0) {
+        for (const p of classified) out.push({ ...p, tag });
+        continue;
+      }
+    }
+    for (const poly of polys) {
+      if (!poly.closed || poly.points.length < 3) continue;
+      out.push({ outer: poly, holes: [], fillRule, tag });
+    }
+  }
+  return out;
+}
+
 /** First SVG shape in a core `section` map → 2D polyline. */
 export function parseSection2D(
   sectionVal: Value | undefined,
@@ -736,9 +781,114 @@ function mapShapeToPolyline3D(
     : null;
 }
 
+/** 3D profile: outer ring + hole rings in the section plane. */
+export type SectionProfile3D = {
+  outer: SectionPolyline3D;
+  holes: SectionPolyline3D[];
+  tag: string;
+};
+
+/**
+ * Resolve `<s3dx:section>` to 3D profiles with holes (fill-rule).
+ */
+export function sectionToProfiles3D(
+  sectionVal: Value | undefined,
+  parentPose?: Partial<Pose>,
+  opts?: {
+    circleSegs?: number;
+    forceClosed?: boolean;
+    identityFrame?: boolean;
+  }
+): SectionProfile3D[] {
+  const map = asMap(sectionVal);
+  if (!map) return [];
+  const profiles = parseSectionProfiles2D(sectionVal, opts?.circleSegs ?? 32);
+  if (!profiles.length) return [];
+  const pose = opts?.identityFrame
+    ? { ...SECTION_XY_POSE }
+    : resolvePose(map, parentPose);
+  const xf = opts?.identityFrame ? sectionTransformMatrix(map) : null;
+  const forceClosed = !!opts?.forceClosed;
+  const out: SectionProfile3D[] = [];
+  for (const p of profiles) {
+    const outer2: Section2DParsed = {
+      ring: p.outer.points,
+      closed: p.outer.closed,
+      tag: p.tag,
+      edgeGroups: p.outer.edgeGroups.slice(),
+    };
+    let outer = mapShapeToPolyline3D(outer2, pose, forceClosed);
+    if (!outer) continue;
+    if (xf) {
+      outer = {
+        ...outer,
+        points: outer.points.map((pt) => pt.clone().applyMatrix4(xf)),
+      };
+    }
+    const holes: SectionPolyline3D[] = [];
+    for (const h of p.holes) {
+      const h2: Section2DParsed = {
+        ring: h.points,
+        closed: h.closed,
+        tag: p.tag,
+        edgeGroups: h.edgeGroups.slice(),
+      };
+      let hole = mapShapeToPolyline3D(h2, pose, forceClosed);
+      if (!hole) continue;
+      if (xf) {
+        hole = {
+          ...hole,
+          points: hole.points.map((pt) => pt.clone().applyMatrix4(xf)),
+        };
+      }
+      holes.push(hole);
+    }
+    if (
+      outer.points.every(
+        (pt) => Number.isFinite(pt.x) && Number.isFinite(pt.y) && Number.isFinite(pt.z)
+      )
+    ) {
+      out.push({ outer, holes, tag: p.tag });
+    }
+  }
+  return out;
+}
+
+/**
+ * Open (non-closed) section polylines → stroke wires in 3D.
+ * Closed rings go to `sectionToProfiles3D` (faces / solid sides); opens draw
+ * like ordinary curve primitives so standalone section and construct children match.
+ */
+export function sectionToOpenCurves3D(
+  sectionVal: Value | undefined,
+  parentPose?: Partial<Pose>,
+  opts?: {
+    circleSegs?: number;
+    identityFrame?: boolean;
+  }
+): SectionPolyline3D[] {
+  return sectionToPolylines3D(sectionVal, parentPose, {
+    circleSegs: opts?.circleSegs,
+    forceClosed: false,
+    identityFrame: opts?.identityFrame,
+  }).filter((p) => !p.closed && p.points.length >= 2);
+}
+
+/** Open section curves in revolve body space (same frame rules as profiles). */
+export function sectionToRevolveOpenCurves3D(
+  sectionVal: Value | undefined,
+  opts?: { circleSegs?: number }
+): SectionPolyline3D[] {
+  return sectionToRevolvePolylines3D(sectionVal, {
+    circleSegs: opts?.circleSegs,
+    forceClosed: false,
+  }).filter((p) => !p.closed && p.points.length >= 2);
+}
+
 /**
  * Resolve `<s3dx:section>` (+ optional parent pose) to 3D polylines
  * (one per 2D shape, document order). When `forceClosed`, treat as rings.
+ * Prefer `sectionToProfiles3D` when holes matter.
  */
 export function sectionToPolylines3D(
   sectionVal: Value | undefined,
@@ -817,6 +967,64 @@ function mat4x3FromList(m: ArrayLike<number>): THREE.Matrix4 {
   return mat;
 }
 
+function revolveFrameContext(sectionVal: Value | undefined): {
+  frame: ReturnType<typeof sectionFrame>;
+  xf: THREE.Matrix4 | null;
+} | null {
+  const map = asMap(sectionVal);
+  if (!map) return null;
+  const hasPoseAttr =
+    map.origin !== undefined || map.normal !== undefined || map.xDir !== undefined;
+  const userXf = sectionTransformMatrix(map);
+  const pose = resolvePose(map, SECTION_XY_POSE);
+  const frame = sectionFrame(pose.origin, pose.normal, pose.xDir);
+  const xf =
+    userXf ??
+    (hasPoseAttr ? null : mat4x3FromList(REVOLVE_DEFAULT_SECTION_XF));
+  const nWorld = frame.n.clone();
+  if (xf) nWorld.transformDirection(xf);
+  if (Math.abs(nWorld.dot(BODY_Z)) > 1e-6) return null;
+  return { frame, xf };
+}
+
+function mapRingToRevolve3D(
+  ring: THREE.Vector2[],
+  edgeGroupsIn: number[],
+  tag: string,
+  frame: ReturnType<typeof sectionFrame>,
+  xf: THREE.Matrix4 | null,
+  wantClosed: boolean
+): SectionPolyline3D | null {
+  const points = ring.map((uv) => {
+    const p = frame.origin
+      .clone()
+      .addScaledVector(frame.x, uv.x)
+      .addScaledVector(frame.y, uv.y);
+    if (xf) p.applyMatrix4(xf);
+    return p;
+  });
+  const edgeGroups = edgeGroupsIn.slice();
+  let closed = wantClosed;
+  if (
+    points.length >= 2 &&
+    points[0]!.distanceToSquared(points[points.length - 1]!) < 1e-12
+  ) {
+    points.pop();
+    if (edgeGroups.length > points.length - 1) edgeGroups.pop();
+    closed = true;
+  }
+  if (closed && points.length >= 2 && edgeGroups.length === points.length - 1) {
+    appendClosingEdgeGroup(edgeGroups);
+  }
+  if (
+    points.length >= 2 &&
+    points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z))
+  ) {
+    return { points, closed, tag, edgeGroups };
+  }
+  return null;
+}
+
 /**
  * Revolve: map section shapes into body-local space.
  * Plane must be parallel to body +Z after pose + transform; else invalid → [].
@@ -826,59 +1034,60 @@ export function sectionToRevolvePolylines3D(
   sectionVal: Value | undefined,
   opts?: { circleSegs?: number; forceClosed?: boolean }
 ): SectionPolyline3D[] {
-  const map = asMap(sectionVal);
-  if (!map) return [];
+  const ctx = revolveFrameContext(sectionVal);
+  if (!ctx) return [];
   const shapes = parseSectionShapes2D(sectionVal, opts?.circleSegs ?? 32);
   if (!shapes.length) return [];
-
-  const hasPoseAttr =
-    map.origin !== undefined || map.normal !== undefined || map.xDir !== undefined;
-  const userXf = sectionTransformMatrix(map);
-  const pose = resolvePose(map, SECTION_XY_POSE);
-  const frame = sectionFrame(pose.origin, pose.normal, pose.xDir);
-
-  // Unset everything → default XOZ orientation. Explicit pose without xf → identity xf.
-  const xf =
-    userXf ??
-    (hasPoseAttr
-      ? null
-      : mat4x3FromList(REVOLVE_DEFAULT_SECTION_XF));
-
-  // Transformed normal must be ⊥ body Z (plane ∥ Z).
-  const nWorld = frame.n.clone();
-  if (xf) nWorld.transformDirection(xf);
-  if (Math.abs(nWorld.dot(BODY_Z)) > 1e-6) return [];
-
   const forceClosed = !!opts?.forceClosed;
   const out: SectionPolyline3D[] = [];
   for (const s of shapes) {
-    const points = s.ring.map((uv) => {
-      const p = frame.origin
-        .clone()
-        .addScaledVector(frame.x, uv.x)
-        .addScaledVector(frame.y, uv.y);
-      if (xf) p.applyMatrix4(xf);
-      return p;
-    });
-    const edgeGroups = s.edgeGroups.slice();
-    let closed = s.closed || forceClosed;
-    if (
-      points.length >= 2 &&
-      points[0]!.distanceToSquared(points[points.length - 1]!) < 1e-12
-    ) {
-      points.pop();
-      if (edgeGroups.length > points.length - 1) edgeGroups.pop();
-      closed = true;
+    const poly = mapRingToRevolve3D(
+      s.ring,
+      s.edgeGroups,
+      s.tag,
+      ctx.frame,
+      ctx.xf,
+      s.closed || forceClosed
+    );
+    if (poly) out.push(poly);
+  }
+  return out;
+}
+
+/** Revolve profiles with holes (fill-rule). */
+export function sectionToRevolveProfiles3D(
+  sectionVal: Value | undefined,
+  opts?: { circleSegs?: number; forceClosed?: boolean }
+): SectionProfile3D[] {
+  const ctx = revolveFrameContext(sectionVal);
+  if (!ctx) return [];
+  const profiles = parseSectionProfiles2D(sectionVal, opts?.circleSegs ?? 32);
+  if (!profiles.length) return [];
+  const forceClosed = !!opts?.forceClosed;
+  const out: SectionProfile3D[] = [];
+  for (const p of profiles) {
+    const outer = mapRingToRevolve3D(
+      p.outer.points,
+      p.outer.edgeGroups,
+      p.tag,
+      ctx.frame,
+      ctx.xf,
+      p.outer.closed || forceClosed
+    );
+    if (!outer) continue;
+    const holes: SectionPolyline3D[] = [];
+    for (const h of p.holes) {
+      const hole = mapRingToRevolve3D(
+        h.points,
+        h.edgeGroups,
+        p.tag,
+        ctx.frame,
+        ctx.xf,
+        h.closed || forceClosed
+      );
+      if (hole) holes.push(hole);
     }
-    if (closed && points.length >= 2 && edgeGroups.length === points.length - 1) {
-      appendClosingEdgeGroup(edgeGroups);
-    }
-    if (
-      points.length >= 2 &&
-      points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z))
-    ) {
-      out.push({ points, closed, tag: s.tag, edgeGroups });
-    }
+    out.push({ outer, holes, tag: p.tag });
   }
   return out;
 }

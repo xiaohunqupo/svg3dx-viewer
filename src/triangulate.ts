@@ -84,12 +84,13 @@ export function ensurePlanarUvs(
 
 /**
  * Ear-clip / ShapeUtils triangulation for a closed 3D polygon lying roughly
- * on a plane with the given outward normal. Returns flat triangle verts
- * suitable for FlatMeshBuilder.pushTri, or empty on failure.
+ * on a plane with the given outward normal. Optional `holes` are inner rings
+ * (same plane). Returns flat triangle verts suitable for FlatMeshBuilder.pushTri.
  */
 export function triangulatePolygon3D(
   ring: THREE.Vector3[],
-  normal: THREE.Vector3
+  normal: THREE.Vector3,
+  holes: THREE.Vector3[][] = []
 ): THREE.Vector3[][] {
   if (ring.length < 3) return [];
   const n = normal.clone();
@@ -105,14 +106,24 @@ export function triangulatePolygon3D(
   const v = new THREE.Vector3().crossVectors(n, u).normalize();
 
   const origin = ring[0]!;
-  const contour: THREE.Vector2[] = ring.map((p) => {
+  const to2 = (p: THREE.Vector3) => {
     const d = p.clone().sub(origin);
     return new THREE.Vector2(d.dot(u), d.dot(v));
-  });
+  };
+  const contour: THREE.Vector2[] = ring.map(to2);
+  const hole2: THREE.Vector2[][] = holes
+    .filter((h) => h.length >= 3)
+    .map((h) => h.map(to2));
+
+  // ShapeUtils indexes into contour.concat(...holes).
+  const allPts: THREE.Vector3[] = ring.slice();
+  for (const h of holes) {
+    if (h.length >= 3) allPts.push(...h);
+  }
 
   let faces: number[][];
   try {
-    faces = THREE.ShapeUtils.triangulateShape(contour, []);
+    faces = THREE.ShapeUtils.triangulateShape(contour, hole2);
   } catch {
     return [];
   }
@@ -120,9 +131,9 @@ export function triangulatePolygon3D(
 
   const tris: THREE.Vector3[][] = [];
   for (const face of faces) {
-    const a = ring[face[0]!];
-    const b = ring[face[1]!];
-    const c = ring[face[2]!];
+    const a = allPts[face[0]!];
+    const b = allPts[face[1]!];
+    const c = allPts[face[2]!];
     if (!a || !b || !c) continue;
     // Keep winding consistent with requested normal.
     const fn = new THREE.Vector3()
@@ -134,14 +145,15 @@ export function triangulatePolygon3D(
   return tris;
 }
 
-/** Fan-free cap: triangulate `ring` and push tris with optional flip for −normal. */
+/** Fan-free cap: triangulate `ring` (+ optional holes) and push tris. */
 export function pushTriangulatedCap(
   pushTri: (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) => void,
   ring: THREE.Vector3[],
   normal: THREE.Vector3,
-  flip = false
+  flip = false,
+  holes: THREE.Vector3[][] = []
 ): void {
-  const tris = triangulatePolygon3D(ring, normal);
+  const tris = triangulatePolygon3D(ring, normal, holes);
   for (const [a, b, c] of tris) {
     if (!a || !b || !c) continue;
     if (flip) pushTri(a, c, b);

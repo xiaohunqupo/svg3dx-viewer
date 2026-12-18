@@ -7,7 +7,10 @@ import * as THREE from "three";
 /** Same numeric damping as Z_DBWeb orbit + wheel inertia. */
 export const BROWSE_DAMPING = 0.28;
 export const WHEEL_SETTLE = 0.01;
-/** Advance orbit target with the camera when closer than this (world units). */
+/**
+ * Min camera–target distance while zooming in. Crossing the target flips
+ * OrbitControls lookAt / XYZ. Remaining dolly past this pushes both together.
+ */
 export const WHEEL_PIVOT_FOLLOW = 0.4;
 export const WHEEL_STEP_FRAC = 0.14;
 export const WHEEL_STEP_MIN = 0.35;
@@ -130,13 +133,22 @@ export class BrowseWheelDolly {
     const step = this.inertia * BROWSE_DAMPING;
     this.inertia *= 1 - BROWSE_DAMPING;
     camera.getWorldDirection(this.viewDir);
-    camera.position.addScaledVector(this.viewDir, step);
     if (controls) {
+      // Dolly along view: +step approaches target. Large inertia can overshoot
+      // past the target in one frame; OrbitControls then lookAt-flips XYZ.
       const dist = camera.position.distanceTo(controls.target);
-      if (dist < WHEEL_PIVOT_FOLLOW) {
-        controls.target.addScaledVector(this.viewDir, step);
+      if (step > 0 && dist - step < WHEEL_PIVOT_FOLLOW) {
+        const approach = Math.max(0, dist - WHEEL_PIVOT_FOLLOW);
+        if (approach > 0) camera.position.addScaledVector(this.viewDir, approach);
+        const remain = step - approach;
+        camera.position.addScaledVector(this.viewDir, remain);
+        controls.target.addScaledVector(this.viewDir, remain);
+      } else {
+        camera.position.addScaledVector(this.viewDir, step);
       }
       controls.update();
+    } else {
+      camera.position.addScaledVector(this.viewDir, step);
     }
     if (Math.abs(this.inertia) < WHEEL_SETTLE) {
       this.inertia = 0;

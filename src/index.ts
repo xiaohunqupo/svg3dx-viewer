@@ -152,10 +152,19 @@ export type { PlaneHelperOptions } from "./PlaneHelper.js";
 export {
   sectionFrame,
   parseSectionShapes2D,
+  parseSectionProfiles2D,
+  sectionToOpenCurves3D,
+  sectionToProfiles3D,
+  sectionToRevolveOpenCurves3D,
   parseSvgPath2D,
   parseSvgPathSubpaths2D,
   REVOLVE_DEFAULT_SECTION_XF,
 } from "./section.js";
+export {
+  classifyProfiles2D,
+  parseFillRule,
+} from "./profile.js";
+export type { FillRule, Profile2D as ClassifiedProfile2D } from "./profile.js";
 export { pathToPoints } from "./curves.js";
 export { pointsFromValue, flattenNumbers } from "./valuePoints.js";
 export { buildSvg2dObjects, getDefaultSvg2dFont } from "./svg2d.js";
