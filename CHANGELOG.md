@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.22] - 2026-12-19
+
+Depends on `svg3dx-ffi-wasm@^0.2.14`.
+
+### Added
+
+- SVG section contours: holed profiles (`fill-rule`), open-curve stroke guides, and standalone `section` primitives
+- Live construct for extrude / loft / revolve / sweep (`liveConstruct` module, `SVG3DX_CONSTRUCT_LIVE` on built objects)
+
+### Changed
+
+- Extrude / revolve / sweep end caps keep holes from section contours
+- Solid generation moved into `buildConstructSolidParts`; open-curve lines use per-line materials with `svg3dxSectionOpenCurve` userData for safe dispose
+
+### Fixed
+
+- Browse-mode orbit wheel dolly: avoid OrbitControls lookAt flip when the camera crosses the target
+
 ## [0.2.21] - 2026-12-17
 
 Depends on `svg3dx-ffi-wasm@^0.2.13`.
