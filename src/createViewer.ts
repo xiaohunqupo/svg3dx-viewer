@@ -1082,7 +1082,7 @@ export class EmbedViewer {
         // presentation is unchanged, so the CSS reveal path would not fire.
         if (document.visibilityState === "visible") {
           this.pendingRevealPaint = true;
-          if (isCssPresented(this.container)) this.paintAfterReveal();
+          if (this.refreshCssPresented()) this.paintAfterReveal();
           return;
         }
         this.pendingRevealPaint = true;
@@ -1264,6 +1264,8 @@ export class EmbedViewer {
 
   private tick(): void {
     this.raf = 0;
+    // One CSS ancestor walk per tick — anim gate and paint share `cssPresented`.
+    this.refreshCssPresented();
     // If we paused the 60fps loop while anims were off-screen, advance the
     // document clock by wall time so playback stays aligned when resuming.
     const catchUp = this.takeAnimSuspendCatchUpSecs();
@@ -1317,14 +1319,26 @@ export class EmbedViewer {
    * True when playing animations should drive a realtime paint this frame.
    * Param tracks can affect any mesh → always paint while the canvas is shown.
    * Transform-only: paint only if a bound target intersects the camera frustum.
+   *
+   * Do not gate on `document.hidden` / `visibilityState`: some hosts (embedded /
+   * IDE preview browsers) keep the document "hidden" while the canvas is on
+   * screen, which dropped playback to the 250ms heartbeat and looked stuttery.
+   * Uses `cssPresented` from the current tick (see `refreshCssPresented`) plus
+   * canvas intersection; real background tabs throttle rAF themselves.
    */
   private animationNeedsRealtimePaint(): boolean {
     if (!this.animation.isPlaying) return false;
-    if (typeof document !== "undefined" && document.hidden) return false;
+    if (!this.cssPresented) return false;
     if (!this.canvasInView) return false;
     if (this.animation.hasParamTracks()) return true;
     if (!this.animation.hasTransformTracks()) return true;
     return this.anyTransformAnimInFrustum();
+  }
+
+  /** Sample CSS presentation into `cssPresented` (single ancestor walk). */
+  private refreshCssPresented(): boolean {
+    this.cssPresented = isCssPresented(this.container);
+    return this.cssPresented;
   }
 
   private anyTransformAnimInFrustum(): boolean {
@@ -3043,7 +3057,7 @@ export class EmbedViewer {
           this.controls,
           this.fitCameraOptions()
         );
-        this.paint();
+        this.renderNow();
       }
       return;
     }
@@ -3072,7 +3086,7 @@ export class EmbedViewer {
       );
     }
     // Buffer/targets were reallocated and cleared; redraw before the browser paints.
-    this.paint();
+    this.renderNow();
   }
 
   /**
@@ -3081,18 +3095,21 @@ export class EmbedViewer {
    * same turn as `toDataURL` — the WebGL buffer is not preserved.
    */
   renderNow(): void {
+    this.refreshCssPresented();
     this.paint();
   }
 
+  /**
+   * Draw using the current `cssPresented` flag (caller must have refreshed it
+   * this turn via `refreshCssPresented` / `renderNow` / tick).
+   */
   private paint(): void {
     // CSS-hidden hosts: skip (buffer would be discarded) and paint on reveal.
-    if (!isCssPresented(this.container)) {
-      this.cssPresented = false;
+    if (!this.cssPresented) {
       this.pendingRevealPaint = true;
       this.scheduleRevealWatch();
       return;
     }
-    this.cssPresented = true;
     this.pendingRevealPaint = false;
     // Ensure full-canvas viewport after ViewHelper (or any pass) may have changed it.
     const el = this.renderer.domElement;

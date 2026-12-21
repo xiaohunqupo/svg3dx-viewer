@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Viewport stayed blank when `document.visibilityState` was `hidden` even though the canvas was on screen (embedded / IDE preview browsers). CSS `display` / `visibility` still skip discarded paints; tab hide/show redraws on reveal
+- Playing animations stuttered (~4 Hz heartbeat) under the same false `document.hidden`; realtime paint now keys off CSS presentation and canvas intersection only
+- Animation ticks sample CSS presentation once per frame (shared by the anim gate and paint) instead of walking ancestors twice
 
 ## [0.2.22] - 2026-12-19
 
