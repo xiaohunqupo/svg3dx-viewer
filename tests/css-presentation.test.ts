@@ -15,6 +15,26 @@ describe("isCssPresented", () => {
     el.remove();
   });
 
+  it("stays true when the document reports hidden but CSS is visible", () => {
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const vis = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "visibilityState"
+    );
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "hidden",
+    });
+    try {
+      expect(isCssPresented(el)).toBe(true);
+    } finally {
+      if (vis) Object.defineProperty(document, "visibilityState", vis);
+      else delete (document as { visibilityState?: unknown }).visibilityState;
+      el.remove();
+    }
+  });
+
   it("is false when the element has visibility:hidden", () => {
     const el = document.createElement("div");
     el.style.visibility = "hidden";

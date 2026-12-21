@@ -1078,7 +1078,14 @@ export class EmbedViewer {
     }
     if (typeof document !== "undefined") {
       this.onDocVisibility = () => {
-        this.handlePresentationPossiblyChanged();
+        // Tab hide discards the drawing buffer on many browsers. CSS
+        // presentation is unchanged, so the CSS reveal path would not fire.
+        if (document.visibilityState === "visible") {
+          this.pendingRevealPaint = true;
+          if (isCssPresented(this.container)) this.paintAfterReveal();
+          return;
+        }
+        this.pendingRevealPaint = true;
       };
       document.addEventListener("visibilitychange", this.onDocVisibility);
     }

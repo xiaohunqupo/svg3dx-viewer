@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Viewport stayed blank when `document.visibilityState` was `hidden` even though the canvas was on screen (embedded / IDE preview browsers). CSS `display` / `visibility` still skip discarded paints; tab hide/show redraws on reveal
+
 ## [0.2.22] - 2026-12-19
 
 Depends on `svg3dx-ffi-wasm@^0.2.14`.
