@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.24] - 2026-12-21
+
+Depends on `svg3dx-ffi-wasm@^0.2.14`.
+
+### Fixed
+
+- Solid loft end caps are built from the terminal skin rings (`±` path tangent when guided), so tilted authored section planes no longer leave a lip or a wrong hard edge
+- Loft caps keep holes from section contours
+
 ## [0.2.23] - 2026-12-21
 
 Depends on `svg3dx-ffi-wasm@^0.2.14`.
@@ -318,6 +327,7 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.24]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.23...v0.2.24
 [0.2.23]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.22...v0.2.23
 [0.2.22]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.21...v0.2.22
 [0.2.21]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.20...v0.2.21
