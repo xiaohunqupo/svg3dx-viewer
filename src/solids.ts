@@ -1323,13 +1323,12 @@ export function buildLoftGeometry(
       guidePts,
       guideCum,
       useGuide,
-      false,
       blend
     );
     if (part) {
       loftMerged = loftMerged
-        ? mergeGeometriesKeepNormals(loftMerged, part)
-        : part;
+        ? mergeGeometriesKeepNormals(loftMerged, part.geometry)
+        : part.geometry;
     }
 
     const holeCount = Math.max(...chain.map((p) => p.holes.length));
@@ -1339,6 +1338,8 @@ export function buildLoftGeometry(
         `[svg3dx-viewer] loft profile ${shapeIdx}: unequal hole counts (${holeMin}–${holeCount}); padding/truncating`
       );
     }
+    const holeStarts: THREE.Vector3[][] = [];
+    const holeEnds: THREE.Vector3[][] = [];
     for (let hi = 0; hi < holeCount; hi++) {
       const holeChain: SectionPolyline3D[] = [];
       for (const prof of chain) {
@@ -1352,35 +1353,34 @@ export function buildLoftGeometry(
         guidePts,
         guideCum,
         useGuide,
-        false,
         blend
       );
       if (holePart) {
         loftMerged = loftMerged
-          ? mergeGeometriesKeepNormals(loftMerged, holePart)
-          : holePart;
+          ? mergeGeometriesKeepNormals(loftMerged, holePart.geometry)
+          : holePart.geometry;
+        holeStarts.push(holePart.first);
+        holeEnds.push(holePart.last);
       }
     }
 
-    if (solid) {
-      const first = chain[0]!;
-      const last = chain[chain.length - 1]!;
+    // Caps on the terminal *skin* rings (±path tangent when guided), not the
+    // raw authored section plane — that left a tilted lip / wrong hard edge.
+    if (solid && part) {
       const caps = new FlatMeshBuilder();
-      const n0 = sectionBasis(first.outer.points).normal.clone().negate();
-      const n1 = sectionBasis(last.outer.points).normal.clone();
       pushTriangulatedCap(
         (a, b, c) => caps.pushTri(a, b, c),
-        first.outer.points,
-        n0,
+        part.first,
+        part.nStart,
         false,
-        first.holes.map((h) => h.points)
+        holeStarts
       );
       pushTriangulatedCap(
         (a, b, c) => caps.pushTri(a, b, c),
-        last.outer.points,
-        n1,
+        part.last,
+        part.nEnd,
         false,
-        last.holes.map((h) => h.points)
+        holeEnds
       );
       const capGeom = caps.toGeometry();
       if (capGeom) {
@@ -1400,9 +1400,14 @@ function buildLoftGeometryFromRings(
   guidePts: THREE.Vector3[],
   guideCum: number[] | null,
   useGuide: boolean,
-  solid: boolean,
   blend: string
-): THREE.BufferGeometry | null {
+): {
+  geometry: THREE.BufferGeometry;
+  first: THREE.Vector3[];
+  last: THREE.Vector3[];
+  nStart: THREE.Vector3;
+  nEnd: THREE.Vector3;
+} | null {
   // CCW / ring rotation use each section's own plane — projecting a tilted
   // ring onto the first section UV collapses it (elbow loft mid-pinch).
   const oriented: THREE.Vector3[][] = [];
@@ -1772,16 +1777,10 @@ function buildLoftGeometryFromRings(
   side.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   side.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
   side.setIndex(indices);
+  ensurePlanarUvs(side);
 
-  if (!solid) {
-    ensurePlanarUvs(side);
-    return side;
-  }
-
-  // Caps on the terminal skin rings (same vertices as the side) so the
-  // junction is a hard edge: flat ±path tangent, not blended into the side.
-  // No guide: section plane of those rings (pose slerp already lands on it).
-  const caps = new FlatMeshBuilder();
+  // Terminal skin rings + flat normals for the caller’s hard caps (same
+  // vertices as the side). Guided: ±path tangent. Unguided: section plane.
   const first = skin[0]!;
   const last = skin[rows - 1]!;
   const sh0 = guideShade[0];
@@ -1790,10 +1789,5 @@ function buildLoftGeometryFromRings(
     ? sh0.t.clone().negate()
     : sectionBasis(first).normal.clone().negate();
   const nEnd = shN ? shN.t.clone() : sectionBasis(last).normal.clone();
-  pushTriangulatedCap((a, b, c) => caps.pushTri(a, b, c), first, nStart);
-  pushTriangulatedCap((a, b, c) => caps.pushTri(a, b, c), last, nEnd);
-  ensurePlanarUvs(side);
-  const capGeom = caps.toGeometry();
-  if (!capGeom) return side;
-  return mergeGeometriesKeepNormals(side, capGeom);
+  return { geometry: side, first, last, nStart, nEnd };
 }
