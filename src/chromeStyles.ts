@@ -11,6 +11,7 @@ export const VIEWER_ROOT_CLASS = "svg3dx-viewer-root";
 const CSS = `
 .${VIEWER_ROOT_CLASS} .svg3dx-params-bar,
 .${VIEWER_ROOT_CLASS} .svg3dx-display-mode-bar,
+.${VIEWER_ROOT_CLASS} .svg3dx-gltf-chrome-bar,
 .${VIEWER_ROOT_CLASS} .svg3dx-settings-bar__frame {
   background: var(--svg3dx-chrome-bg, rgba(255, 255, 255, 0.92));
   border: 1px solid var(--svg3dx-chrome-border, #c5ced8);
@@ -29,6 +30,7 @@ const CSS = `
 }
 
 .${VIEWER_ROOT_CLASS} .svg3dx-model-bar select,
+.${VIEWER_ROOT_CLASS} .svg3dx-gltf-chrome-bar select,
 .${VIEWER_ROOT_CLASS} .svg3dx-params-bar input[type="text"],
 .${VIEWER_ROOT_CLASS} .svg3dx-params-bar input[type="number"],
 .${VIEWER_ROOT_CLASS} .svg3dx-settings-bar__frame select,

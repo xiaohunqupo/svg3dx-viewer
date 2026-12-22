@@ -59,11 +59,16 @@ const viewer = await createViewer(document.getElementById("view")!, {
 });
 await viewer.loadSvg(svgText);
 viewer.setParams({ H: 120 }); // only direct :root literals are accepted
+await viewer.loadGltf(glbUrlOrBlob, { clip: "Walk" }); // empty clip = bind pose
 ```
 
-API: `createViewer` / `loadSvg` / `setParams` / `getParams` / `setModel` / `ParamPanel`.
+API: `createViewer` / `loadSvg` / `loadGltf` / `listGltfClips` / `setParams` / `getParams` / `setModel` / `ParamPanel`.
 
-Animation (draft 0.2 SMIL-shaped subset): documents with `<s3dx:animate>` / `<s3dx:animateTransform>` auto-play after `loadSvg`. Controls: `setAnimationPlaying` / `getAnimationPlaying` / `resetAnimationClock` / `hasDocumentAnimations`.
+`listGltfClips()` returns clip names from every hydrated instance. Pass a tree or defs path to list only that node's asset.
+
+`loadGltf` opens a standalone `.glb` / `.gltf` (URL, `Blob`, or `File`). A later `loadSvg` returns to document mode. Draco and meshopt decode are viewer extensions and load on first use.
+
+Animation (draft 0.2 SMIL-shaped subset): documents with `<s3dx:animate>` / `<s3dx:animateTransform>` auto-play after `loadSvg`. `s3dx:gltf` `clip` plays a named asset clip in this viewer; omitted or empty `clip` shows the bind pose. Controls: `setAnimationPlaying` / `getAnimationPlaying` / `resetAnimationClock` / `hasDocumentAnimations`.
 
 Viewport chrome is toggleable (on by default):
 

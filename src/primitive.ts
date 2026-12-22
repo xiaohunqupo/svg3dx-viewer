@@ -24,7 +24,11 @@ import {
   toThreeMaterial,
 } from "./materials.js";
 import { applyModelDisplayMode } from "./creaseEdges.js";
-import { SVG3DX_GLTF_PENDING, type GltfPendingData } from "./gltf.js";
+import {
+  SVG3DX_GLTF_ELEMENT_ID,
+  SVG3DX_GLTF_PENDING,
+  type GltfPendingData,
+} from "./gltf.js";
 import { resolveActiveModel } from "./model.js";
 import {
   buildConstructSolidParts,
@@ -396,6 +400,9 @@ export function buildThreeObject(
       );
       if (obj) {
         if (inst.id) obj.name = inst.id;
+        if (inst.kind === "gltf") {
+          obj.userData[SVG3DX_GLTF_ELEMENT_ID] = inst.id?.trim() ?? "";
+        }
         if (treePath) {
           tagObject(obj, treePath, {
             groupId: inst.id ?? undefined,
@@ -813,9 +820,16 @@ export function buildPrimitive(
           : hrefVal != null
             ? String(hrefVal)
             : "";
+      const clipVal = param(params, "clip");
+      const clip =
+        typeof clipVal === "string"
+          ? clipVal.trim()
+          : clipVal != null
+            ? String(clipVal).trim()
+            : "";
       const g = new THREE.Group();
       g.name = "gltf";
-      const pending: GltfPendingData = { href, styles, mode };
+      const pending: GltfPendingData = { href, styles, mode, clip };
       g.userData[SVG3DX_GLTF_PENDING] = pending;
       g.applyMatrix4(mat4x3ToMatrix4(transform));
       return g;

@@ -130,8 +130,18 @@ export {
   normalizeDocumentRelativeHref,
   hydrateGltfPlaceholders,
   clearGltfCache,
+  loadGltfAsset,
+  collectGltfClipNames,
+  applyGltfDisplayMode,
+  SVG3DX_GLTF_CLIP,
+  SVG3DX_GLTF_CLIP_NAMES,
 } from "./gltf.js";
-export type { GltfAssetUrlMap, GltfHydrateHooks } from "./gltf.js";
+export type {
+  GltfAssetUrlMap,
+  GltfHydrateHooks,
+  GltfLoadedAsset,
+  GltfClipTrack,
+} from "./gltf.js";
 export { resolveActiveModel } from "./model.js";
 export { createViewer, EmbedViewer } from "./createViewer.js";
 export { browseFitClipPlanes } from "./browseOrbit.js";

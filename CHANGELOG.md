@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Standalone glTF / GLB display via `loadGltf` / `listGltfClips`; document `s3dx:gltf` and file open share one loader
+- Draco and meshopt decode for compressed glTF (decoder wasm stays lazy)
+- Optional `clip` playback on hydrated `s3dx:gltf` instances; empty clip keeps the bind pose and demand-driven redraw
+- Standalone glTF preview can switch solid / wireframe / hidden-line, and clip-only scenes get a play / pause control
+- Playing glTF clips expose timeline time, duration, and seek so the animation tools can follow them
+
+### Fixed
+
+- Clearing or changing `clip` restores the bind pose instead of leaving the last animated frame
+- Soft document updates keep `continuousRender` while a glTF clip is playing, and pause survives clip rebind
+- Draco decoder files ship beside the viewer module, so Vite's dependency prebundle no longer points the wasm URL at the app HTML
+- `listGltfClips(treePath)` returns clips for that glTF node rather than the whole scene
+- Standalone glTF load dismisses the top progress line after the model is shown
+- Animation timeline lists a playing glTF clip once, skipping the hidden defs copy Studio keeps for the defs view
+- glTF timeline tracks include the `s3dx:gltf` element id when the node has one
+
 ## [0.2.24] - 2026-12-21
 
 Depends on `svg3dx-ffi-wasm@^0.2.14`.

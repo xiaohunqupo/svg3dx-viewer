@@ -57,11 +57,16 @@ const viewer = await createViewer(document.getElementById("view")!, {
 });
 await viewer.loadSvg(svgText);
 viewer.setParams({ H: 120 }); // only direct :root literals are accepted
+await viewer.loadGltf(glbUrlOrBlob, { clip: "Walk" }); // 空 clip = 绑定姿态
 ```
 
-API：`createViewer` / `loadSvg` / `setParams` / `getParams` / `setModel` / `ParamPanel`。
+API：`createViewer` / `loadSvg` / `loadGltf` / `listGltfClips` / `setParams` / `getParams` / `setModel` / `ParamPanel`。
 
-动画（草案 0.2 SMIL 形子集）：含 `<s3dx:animate>` / `<s3dx:animateTransform>` 的文档在 `loadSvg` 后自动播放。控制：`setAnimationPlaying` / `getAnimationPlaying` / `resetAnimationClock` / `hasDocumentAnimations`。
+`listGltfClips()` 返回场景里所有已加载实例的片段名。传入树路径或 defs 路径时，只列出该节点资产的片段。
+
+`loadGltf` 打开独立 `.glb` / `.gltf`（URL、`Blob` 或 `File`）。随后再 `loadSvg` 回到文档模式。Draco 与 meshopt 解码属查看器扩展，首次用到时再拉取。
+
+动画（草案 0.2 SMIL 形子集）：含 `<s3dx:animate>` / `<s3dx:animateTransform>` 的文档在 `loadSvg` 后自动播放。`s3dx:gltf` 的 `clip` 由本查看器播放资产内同名片段；省略或空则显示绑定姿态。控制：`setAnimationPlaying` / `getAnimationPlaying` / `resetAnimationClock` / `hasDocumentAnimations`。
 
 视口控件均可开关（默认开启）：
 

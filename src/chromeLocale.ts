@@ -8,6 +8,11 @@ export interface ChromeStrings {
   display: string;
   kernel: string;
   svg3dx: string;
+  gltfClipPlay: string;
+  gltfClipPause: string;
+  gltfModeSolid: string;
+  gltfModeWireframe: string;
+  gltfModeHiddenLine: string;
   noEditableParams: string;
   paramsCount: (n: number) => string;
   /** Param row driven by s3dx:animate (playing) — click to pause. */
@@ -63,6 +68,11 @@ const ZH: ChromeStrings = {
   display: "显示",
   kernel: "内核",
   svg3dx: "svg3dx",
+  gltfClipPlay: "播放片段",
+  gltfClipPause: "暂停片段",
+  gltfModeSolid: "实体",
+  gltfModeWireframe: "线框",
+  gltfModeHiddenLine: "隐藏线",
   noEditableParams: "无可编辑参数",
   paramsCount: (n) => `${n} 个参数`,
   paramAnimatedPlay: "动画播放中 — 点击暂停",
@@ -112,6 +122,11 @@ const EN: ChromeStrings = {
   display: "Display",
   kernel: "Kernel",
   svg3dx: "svg3dx",
+  gltfClipPlay: "Play clip",
+  gltfClipPause: "Pause clip",
+  gltfModeSolid: "Solid",
+  gltfModeWireframe: "Wireframe",
+  gltfModeHiddenLine: "Hidden line",
   noEditableParams: "No editable params",
   paramsCount: (n) => `${n} param${n === 1 ? "" : "s"}`,
   paramAnimatedPlay: "Animating — click to pause",

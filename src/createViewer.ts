@@ -33,6 +33,7 @@ import { ParamPanel } from "./ParamPanel.js";
 import { ModelBar } from "./ModelBar.js";
 import { ParamsBar, type ParamRowState } from "./ParamsBar.js";
 import { DisplayModeBar, type DisplayModeState } from "./DisplayModeBar.js";
+import { GltfChromeBar } from "./GltfChromeBar.js";
 import {
   SettingsBar,
   normalizePixelRatioLevel,
@@ -88,8 +89,19 @@ import { collectClockTracks } from "./animation/collectTracks.js";
 import { AnimationRuntime } from "./animation/runtime.js";
 import type { AnimationDesc } from "./animation/types.js";
 import {
+  applyGltfDisplayMode,
+  captureGltfBindPose,
   clearGltfCache,
+  clipNamesOf,
+  collectGltfClipNames,
+  disposeGltfDecoders,
+  GLTF_Y_UP_TO_Z_UP,
+  GltfClipRuntime,
   hydrateGltfPlaceholders,
+  loadGltfAsset,
+  SVG3DX_GLTF_CLIP,
+  SVG3DX_GLTF_CLIP_NAMES,
+  SVG3DX_GLTF_INSTANCE,
   type GltfAssetUrlMap,
 } from "./gltf.js";
 import { collectNestedDocuments } from "./nestedDocs.js";
@@ -293,6 +305,7 @@ export class EmbedViewer {
   readonly modelBar: ModelBar | null;
   readonly paramsBar: ParamsBar | null;
   readonly displayModeBar: DisplayModeBar | null;
+  readonly gltfChromeBar: GltfChromeBar | null;
   readonly settingsBar: SettingsBar | null;
   /** Whether the top-right ViewHelper gizmo is shown. */
   viewHelperVisible: boolean;
@@ -350,6 +363,13 @@ export class EmbedViewer {
   private fromResultQueue: Promise<void> = Promise.resolve();
   /** True when the loaded document is not an svg3dx document. */
   private plainSvg = false;
+  /** True when the viewport is showing a standalone glTF / GLB (not a recipe). */
+  private standaloneGltf = false;
+  private readonly gltfClips = new GltfClipRuntime();
+  /** Host / chrome pause; survives clip rebind and soft `applySvg`. */
+  private animUserPaused = false;
+  /** Object URLs created by `loadGltf(Blob|File)` — revoked on the next load. */
+  private gltfObjectUrls: string[] = [];
   private displayModes: DisplayModeState = { kernel: true, svg3dx: true };
   private uiPrefs: {
     settingsButton: boolean;
@@ -940,25 +960,24 @@ export class EmbedViewer {
       modelBar: showModelBar,
       paramsBar: showParamsBar,
     };
-    if (buildModelBar || buildParamsBar || wantDisplayModeBar) {
-      this.leftChrome = document.createElement("div");
-      this.leftChrome.className = "svg3dx-left-chrome";
-      this.leftChrome.style.cssText = [
-        "position:absolute",
-        // Hosts (e.g. studio drill crumbs) may override via --svg3dx-left-chrome-top.
-        "top:var(--svg3dx-left-chrome-top, 10px)",
-        "left:10px",
-        "z-index:2",
-        "display:flex",
-        "flex-direction:column",
-        "align-items:stretch",
-        "gap:6px",
-        "max-width:min(16rem, calc(100% - 20px))",
-        "pointer-events:none",
-      ].join(";");
-      // Overlay the whole stage so chrome stays visible in kernel-only mode.
-      this.root.appendChild(this.leftChrome);
-    }
+    // Always mount left chrome: glTF clip / standalone mode controls use it too.
+    this.leftChrome = document.createElement("div");
+    this.leftChrome.className = "svg3dx-left-chrome";
+    this.leftChrome.style.cssText = [
+      "position:absolute",
+      // Hosts (e.g. studio drill crumbs) may override via --svg3dx-left-chrome-top.
+      "top:var(--svg3dx-left-chrome-top, 10px)",
+      "left:10px",
+      "z-index:2",
+      "display:flex",
+      "flex-direction:column",
+      "align-items:stretch",
+      "gap:6px",
+      "max-width:min(16rem, calc(100% - 20px))",
+      "pointer-events:none",
+    ].join(";");
+    // Overlay the whole stage so chrome stays visible in kernel-only mode.
+    this.root.appendChild(this.leftChrome);
 
     // Settings sit top-right; ViewHelper.marginTop nudges below the gear.
     if (wantSettingsBar) {
@@ -1016,6 +1035,16 @@ export class EmbedViewer {
           },
         })
       : null;
+
+    this.gltfChromeBar = new GltfChromeBar(this.leftChrome!, {
+      locale: this.locale,
+      onTogglePlay: () => {
+        this.setAnimationPlaying(!this.getAnimationPlaying());
+      },
+      onMode: (mode) => {
+        this.setMode(mode);
+      },
+    });
 
     this.modelBar = buildModelBar
       ? new ModelBar(this.leftChrome!, {
@@ -1191,19 +1220,29 @@ export class EmbedViewer {
 
   /** Start / pause SMIL-shaped document animations (param + transform). */
   setAnimationPlaying(playing: boolean): void {
+    this.animUserPaused = !playing;
     this.animation.setPlaying(playing);
-    if (playing && this.animation.hasAnimations) {
-      this.setContinuousRender(true);
-    } else {
-      // Demand-driven while paused; OrbitControls still invalidate on interact.
-      this.setContinuousRender(false);
-    }
+    this.gltfClips.setPlaying(playing);
+    this.syncAnimContinuousRender();
+    this.syncGltfChrome();
     this.syncLiveParamDisplay();
     this.invalidate();
   }
 
   getAnimationPlaying(): boolean {
-    return this.animation.isPlaying;
+    return this.animation.isPlaying || this.gltfClips.isPlaying;
+  }
+
+  /**
+   * Clip names from hydrated glTF instances.
+   * Pass a tree / defs path to list only that node's asset.
+   */
+  listGltfClips(treePath?: string): string[] {
+    return collectGltfClipNames(this.viewer.root, treePath);
+  }
+
+  isStandaloneGltf(): boolean {
+    return this.standaloneGltf;
   }
 
   /** Reset the document animation clock to t=0 and re-sample. */
@@ -1213,6 +1252,21 @@ export class EmbedViewer {
 
   hasDocumentAnimations(): boolean {
     return this.animation.hasAnimations;
+  }
+
+  /** True while a named glTF clip is bound for playback. */
+  hasGltfClipPlayback(): boolean {
+    return this.gltfClips.hasClips;
+  }
+
+  /** Playing glTF clips and their durations, for the animation timeline. */
+  listGltfClipTracks(): {
+    path: string;
+    id: string;
+    clip: string;
+    duration: number;
+  }[] {
+    return this.gltfClips.listTracks();
   }
 
   getAnimationTime(): number {
@@ -1225,41 +1279,56 @@ export class EmbedViewer {
    * stay inactive until then (same as AE / Premiere).
    */
   getAnimationScrubberTime(): number {
-    return this.animation.toScrubberTime();
+    if (this.animation.hasAnimations) return this.animation.toScrubberTime();
+    if (this.gltfClips.hasClips) return this.gltfClips.scrubberTime();
+    return 0;
   }
 
   /** Scrub document animation time (seconds). Applies samples immediately (works while paused). */
   setAnimationTime(timeSecs: number): void {
-    if (!this.animation.hasAnimations) return;
-    this.animation.setDocTime(timeSecs);
-    const frame = this.animation.sampleAtDocTime();
-    const prev = this.animParamOverrides;
-    const prevScoped = this.animScopedOverrides;
-    const prevNested = this.animNestedParamOverrides;
-    const prevNestedScoped = this.animNestedScopedOverrides;
-    this.animParamOverrides = frame.paramOverrides;
-    this.animScopedOverrides = frame.scopedOverrides;
-    this.animNestedParamOverrides = frame.nestedParamOverrides;
-    this.animNestedScopedOverrides = frame.nestedScopedOverrides;
-    this.syncLiveParamDisplay();
-    // Same gating as applyAnimationFrame — avoid WASM reload storms on scrub.
-    if (
-      frame.paramsChanged &&
-      (this.shouldReloadForAnimParams(prev, frame.paramOverrides) ||
-        JSON.stringify(prevScoped) !== JSON.stringify(frame.scopedOverrides) ||
-        JSON.stringify(prevNested) !==
-          JSON.stringify(frame.nestedParamOverrides) ||
-        JSON.stringify(prevNestedScoped) !==
-          JSON.stringify(frame.nestedScopedOverrides))
-    ) {
-      this.queueAnimReload();
+    const t = Math.max(0, timeSecs);
+    let moved = false;
+    if (this.animation.hasAnimations) {
+      this.animation.setDocTime(t);
+      const frame = this.animation.sampleAtDocTime();
+      const prev = this.animParamOverrides;
+      const prevScoped = this.animScopedOverrides;
+      const prevNested = this.animNestedParamOverrides;
+      const prevNestedScoped = this.animNestedScopedOverrides;
+      this.animParamOverrides = frame.paramOverrides;
+      this.animScopedOverrides = frame.scopedOverrides;
+      this.animNestedParamOverrides = frame.nestedParamOverrides;
+      this.animNestedScopedOverrides = frame.nestedScopedOverrides;
+      this.syncLiveParamDisplay();
+      // Same gating as applyAnimationFrame — avoid WASM reload storms on scrub.
+      if (
+        frame.paramsChanged &&
+        (this.shouldReloadForAnimParams(prev, frame.paramOverrides) ||
+          JSON.stringify(prevScoped) !== JSON.stringify(frame.scopedOverrides) ||
+          JSON.stringify(prevNested) !==
+            JSON.stringify(frame.nestedParamOverrides) ||
+          JSON.stringify(prevNestedScoped) !==
+            JSON.stringify(frame.nestedScopedOverrides))
+      ) {
+        this.queueAnimReload();
+      }
+      moved = true;
     }
-    this.invalidate();
+    if (this.gltfClips.hasClips) {
+      this.gltfClips.setTime(t);
+      moved = true;
+    }
+    if (moved) this.invalidate();
   }
 
   /** Timeline length for the scrubber (seconds). */
   getAnimationDuration(): number {
-    return this.animation.getLoopDuration();
+    const smil = this.animation.hasAnimations
+      ? this.animation.getLoopDuration()
+      : 0;
+    const gltf = this.gltfClips.getDuration();
+    const axis = Math.max(smil, gltf);
+    return axis > 0 ? axis : this.animation.getLoopDuration();
   }
 
   private tick(): void {
@@ -1276,7 +1345,10 @@ export class EmbedViewer {
     // Interaction / host-driven continuity only — document anim uses `driveAnim`
     // so off-screen playback can drop to a heartbeat without fighting
     // `continuousRender` (which is also set while SMIL plays).
-    let keepGoing = this.continuousRender && !this.animation.isPlaying;
+    let keepGoing =
+      this.continuousRender &&
+      !this.animation.isPlaying &&
+      !this.gltfClips.isPlaying;
     if (this.camTween) keepGoing = true;
     const walking = !!this.firstPerson?.update(delta);
     if (walking) keepGoing = true;
@@ -1295,11 +1367,17 @@ export class EmbedViewer {
     }
     if (this.camTween) this.stepCamTween();
     this.applyAnimationFrame(delta);
+    this.gltfClips.update(delta);
+    // Keep clip pose on the document clock when both timelines are active.
+    if (this.animation.hasAnimations && this.gltfClips.hasClips) {
+      this.gltfClips.setTime(this.animation.getDocTime());
+    }
     // Keep plane/axes at a stable screen fraction while orbiting/zooming.
     this.syncWorldHelpersSize();
 
     const driveAnim =
-      this.animation.isPlaying && this.animationNeedsRealtimePaint();
+      (this.animation.isPlaying && this.animationNeedsRealtimePaint()) ||
+      (this.gltfClips.isPlaying && this.cssPresented && this.canvasInView);
     // Contract: a scheduled tick always paints. Demand-driven savings come from
     // *not* scheduling the next frame when idle — never from skipping paint after
     // invalidate / selection / param / gizmo hosts already woke us.
@@ -1308,7 +1386,7 @@ export class EmbedViewer {
     if (keepGoing || driveAnim) {
       // Continue the realtime loop without clearing a fresh host invalidate.
       this.scheduleTick();
-    } else if (this.animation.isPlaying) {
+    } else if (this.animation.isPlaying || this.gltfClips.isPlaying) {
       // Playing but nothing visible — low-rate wake for catch-up + re-check.
       // Heartbeat ticks still paint (≤4Hz); that is cheap vs a stuck viewport.
       this.scheduleAnimHeartbeat();
@@ -1378,7 +1456,7 @@ export class EmbedViewer {
     }
     this.animHeartbeatTimer = setTimeout(() => {
       this.animHeartbeatTimer = null;
-      if (!this.animation.isPlaying) {
+      if (!this.animation.isPlaying && !this.gltfClips.isPlaying) {
         this.animSuspendWallMs = null;
         return;
       }
@@ -1631,11 +1709,114 @@ export class EmbedViewer {
     this.animNestedParamOverrides = {};
     this.animNestedScopedOverrides = {};
     this.animation.clear();
+    this.gltfClips.clear();
+    this.animUserPaused = false;
+    this.standaloneGltf = false;
+    this.revokeGltfObjectUrls();
     // Drop the prior document's continuous RAF immediately so a static
     // follow-up load does not keep painting while reload is in flight.
     this.setContinuousRender(false);
     this.clearAnimHeartbeat();
     return this.reload({ fitCamera: options.fitCamera !== false });
+  }
+
+  /**
+   * Load a standalone glTF / GLB into the viewport (no svg3dx evaluation).
+   * `clip` empty / omitted keeps the bind pose. A later `loadSvg` returns to document mode.
+   */
+  async loadGltf(
+    source: string | Blob,
+    options: {
+      clip?: string;
+      fitCamera?: boolean;
+      documentBaseUrl?: string;
+      documentAssetUrls?: Record<string, string>;
+    } = {}
+  ): Promise<void> {
+    if (options.documentBaseUrl !== undefined) {
+      this.documentBaseUrl = options.documentBaseUrl;
+    }
+    if (options.documentAssetUrls !== undefined) {
+      this.documentAssetUrls = { ...options.documentAssetUrls };
+    }
+    this.svgText = "";
+    this.seedParams = {};
+    this.params = {};
+    this.animation.clear();
+    this.gltfClips.clear();
+    this.animUserPaused = false;
+    this.disposeSession();
+    this.standaloneGltf = true;
+    this.plainSvg = false;
+    this.lastResult = emptyEvaluationResult();
+    this.setContinuousRender(false);
+    this.clearAnimHeartbeat();
+    this.revokeGltfObjectUrls();
+
+    const gen = ++this.reloadGeneration;
+    clearGltfCache();
+    this.applyDisplayLayout();
+    this.syncChromeForDocument(this.lastResult);
+
+    let url: string;
+    if (typeof source === "string") {
+      url = source;
+    } else {
+      url = URL.createObjectURL(source);
+      this.gltfObjectUrls.push(url);
+    }
+
+    this.setLoadProgress(0.2, "assets");
+    try {
+      const loaded = await loadGltfAsset(
+        url,
+        this.documentBaseUrl,
+        this.documentAssetUrls
+      );
+      if (gen !== this.reloadGeneration) return;
+      this.viewer.clear();
+      const mode = this.mode ?? "solid";
+      applyGltfDisplayMode(loaded.root, mode);
+      const bridge = new THREE.Group();
+      bridge.name = "gltf-y-up-to-z-up";
+      bridge.userData[SVG3DX_GLTF_INSTANCE] = true;
+      bridge.userData[SVG3DX_GLTF_CLIP_NAMES] = clipNamesOf(loaded.animations);
+      bridge.userData[SVG3DX_GLTF_CLIP] = (options.clip ?? "").trim();
+      bridge.userData.svg3dxGltfAnimations = loaded.animations;
+      bridge.applyMatrix4(GLTF_Y_UP_TO_Z_UP);
+      bridge.add(loaded.root);
+      captureGltfBindPose(bridge);
+      this.viewer.root.add(bridge);
+      this.bindGltfClips();
+      if (options.fitCamera !== false) {
+        this.viewer.fitCamera(this.camera, this.controls, this.fitCameraOptions());
+      }
+      this.setLoadProgress(1, "done");
+      this.invalidate();
+      this.onResult?.(this.lastResult ?? emptyEvaluationResult());
+      // Hide after a paint so the bar can reach 100%, matching document load.
+      await nextFrame();
+      this.setLoadProgress(null);
+    } catch (err) {
+      this.setLoadProgress(null);
+      throw err;
+    }
+  }
+
+  /**
+   * Switch the playing clip on every hydrated instance (standalone preview).
+   * Empty `clip` returns to bind pose.
+   */
+  setStandaloneGltfClip(clip: string): void {
+    if (!this.standaloneGltf) return;
+    const name = clip.trim();
+    this.viewer.root.traverse((obj) => {
+      if (obj.userData?.[SVG3DX_GLTF_INSTANCE]) {
+        obj.userData[SVG3DX_GLTF_CLIP] = name;
+      }
+    });
+    this.bindGltfClips();
+    this.invalidate();
   }
 
   /**
@@ -1678,6 +1859,10 @@ export class EmbedViewer {
       documentAssetUrls?: Record<string, string>;
     } = {}
   ): Promise<EvaluationResult> {
+    this.standaloneGltf = false;
+    this.revokeGltfObjectUrls();
+    this.gltfClips.clear();
+    this.syncGltfChrome();
     this.svgText = svgText;
     if (options.documentBaseUrl !== undefined) {
       this.documentBaseUrl = options.documentBaseUrl;
@@ -1857,6 +2042,16 @@ export class EmbedViewer {
     if (this.mode === mode) return;
     this.mode = mode;
     // Display mode is baked into meshes at bind time — rebuild without re-parse.
+    if (this.standaloneGltf) {
+      this.viewer.root.traverse((obj) => {
+        if (obj.userData?.[SVG3DX_GLTF_INSTANCE]) {
+          applyGltfDisplayMode(obj, this.mode ?? "solid");
+        }
+      });
+      this.syncGltfChrome();
+      this.invalidate();
+      return;
+    }
     if (!this.lastResult || this.plainSvg) {
       this.invalidate();
       return;
@@ -2045,6 +2240,7 @@ export class EmbedViewer {
   setLocale(locale: ViewerLocale): void {
     this.locale = locale;
     this.displayModeBar?.setLocale(locale);
+    this.gltfChromeBar?.setLocale(locale);
     this.modelBar?.setLocale(locale);
     this.paramsBar?.setLocale(locale);
     this.settingsBar?.setLocale(locale);
@@ -2308,6 +2504,51 @@ export class EmbedViewer {
     this.session = null;
   }
 
+  private revokeGltfObjectUrls(): void {
+    for (const url of this.gltfObjectUrls) {
+      URL.revokeObjectURL(url);
+    }
+    this.gltfObjectUrls = [];
+  }
+
+  private bindGltfClips(): void {
+    this.gltfClips.bindFromRoot(this.viewer.root, (instance) => {
+      const clips = instance.userData.svg3dxGltfAnimations;
+      return Array.isArray(clips) ? clips : [];
+    });
+    this.gltfClips.setPlaying(!this.animUserPaused);
+    if (this.animation.hasAnimations && this.gltfClips.hasClips) {
+      this.gltfClips.setTime(this.animation.getDocTime());
+    }
+    this.syncAnimContinuousRender();
+    this.syncGltfChrome();
+  }
+
+  /** Continuous frames only while SMIL or a glTF clip is actually playing. */
+  private syncAnimContinuousRender(): void {
+    const playing =
+      (this.animation.hasAnimations && this.animation.isPlaying) ||
+      this.gltfClips.isPlaying;
+    if (playing) {
+      this.setContinuousRender(true);
+      return;
+    }
+    this.setContinuousRender(false);
+    this.clearAnimHeartbeat();
+  }
+
+  private syncGltfChrome(): void {
+    const showPlay = this.gltfClips.hasClips;
+    const showMode = this.standaloneGltf;
+    this.gltfChromeBar?.setState({
+      visible: showPlay || showMode,
+      showPlay,
+      playing: this.getAnimationPlaying(),
+      showMode,
+      mode: this.mode ?? "solid",
+    });
+  }
+
   private async bindUpdateResult(
     update: UpdateResult,
     gen: number,
@@ -2407,6 +2648,7 @@ export class EmbedViewer {
       return this.lastResult ?? result;
     }
     this.refreshSeedFromSession();
+    this.bindGltfClips();
     this.syncAnimationsAfterBind(result, !soft);
     this.syncWorldHelpersSize();
     this.syncKernelHost();
@@ -2475,8 +2717,11 @@ export class EmbedViewer {
   private async reloadDocumentSoft(
     options: { fitCamera?: boolean } = {}
   ): Promise<EvaluationResult> {
-    this.plainSvg = !isSvg3dxDocument(this.svgText);
+    this.plainSvg = !this.standaloneGltf && !isSvg3dxDocument(this.svgText);
     this.applyDisplayLayout();
+    if (this.standaloneGltf) {
+      return this.lastResult ?? emptyEvaluationResult();
+    }
     if (this.plainSvg || !this.svgText) {
       return this.reload({
         fitCamera: options.fitCamera === true,
@@ -2612,8 +2857,13 @@ export class EmbedViewer {
     const soft = options.soft === true;
     // Document text / asset map may change; do not reuse prior glTF clones.
     clearGltfCache();
-    this.plainSvg = !isSvg3dxDocument(this.svgText);
+    this.gltfClips.clear();
+    this.plainSvg = !this.standaloneGltf && !isSvg3dxDocument(this.svgText);
     this.applyDisplayLayout();
+
+    if (this.standaloneGltf) {
+      return this.lastResult ?? emptyEvaluationResult();
+    }
 
     if (this.plainSvg) {
       this.disposeSession();
@@ -2824,24 +3074,23 @@ export class EmbedViewer {
       // Hard load must restore demand-render when the new doc has no SMIL.
       // Leaving continuousRender stuck true after an animated→static switch
       // keeps RAF + paint running while idle (browse GPU leak).
-      if (this.animation.hasAnimations) {
-        this.setContinuousRender(true);
-      } else {
-        this.setContinuousRender(false);
-        this.clearAnimHeartbeat();
-      }
+      this.animUserPaused = false;
+      this.animation.setPlaying(true);
+      this.gltfClips.setPlaying(true);
+      this.syncAnimContinuousRender();
     } else if (!this.animation.hasAnimations && tracks.length) {
       // First time we see animations without a prior reset (e.g. hot path).
       this.animation.resetTracks(tracks);
-      this.setContinuousRender(true);
+      this.animation.setPlaying(!this.animUserPaused);
+      this.syncAnimContinuousRender();
     } else {
-      // Keep clock; refresh ids / timing from the latest eval.
+      // Keep clock and pause; refresh ids / timing from the latest eval.
       this.animation.replaceTracks(tracks);
-      if (!this.animation.hasAnimations) {
-        this.setContinuousRender(false);
-        this.clearAnimHeartbeat();
-      }
+      this.animation.setPlaying(!this.animUserPaused);
+      this.gltfClips.setPlaying(!this.animUserPaused);
+      this.syncAnimContinuousRender();
     }
+    this.syncGltfChrome();
     this.animation.bindTransforms(this.viewer.root);
     // Re-apply samples after bind (paused scrub / soft applySvg must not
     // leave transforms at static eval matrices).
@@ -2959,7 +3208,7 @@ export class EmbedViewer {
 
   private syncModelBar(result: EvaluationResult | null): void {
     if (!this.modelBar) return;
-    if (this.plainSvg) {
+    if (this.plainSvg || this.standaloneGltf) {
       this.modelBar.setModels([], null);
       return;
     }
@@ -2974,11 +3223,14 @@ export class EmbedViewer {
   }
 
   private syncChromeForDocument(result: EvaluationResult | null): void {
+    const hideDocChrome = this.plainSvg || this.standaloneGltf;
     this.displayModeBar?.setVisible(this.plainSvg);
     this.settingsBar?.setShowDisplayModes(this.plainSvg);
-    this.paramsBar?.setDocumentAllowed(!this.plainSvg);
-    if (this.plainSvg) {
+    this.paramsBar?.setDocumentAllowed(!hideDocChrome);
+    this.syncGltfChrome();
+    if (hideDocChrome) {
       this.syncModelBar(result);
+      this.paramPanel?.setParams({}, []);
       return;
     }
     this.syncParamsUi(result);
@@ -3009,7 +3261,7 @@ export class EmbedViewer {
   }
 
   private applyDisplayLayout(): void {
-    if (!this.plainSvg) {
+    if (!this.plainSvg || this.standaloneGltf) {
       this.kernelHost.style.display = "none";
       this.canvasWrap.style.display = "block";
       this.canvasWrap.style.flex = "1 1 0";
@@ -3339,6 +3591,9 @@ export class EmbedViewer {
     this.walkHints?.dispose();
     this.walkHints = null;
     this.animation.clear();
+    this.gltfClips.clear();
+    this.revokeGltfObjectUrls();
+    disposeGltfDecoders();
     this.animParamOverrides = {};
     this.animScopedOverrides = {};
     this.animNestedParamOverrides = {};
@@ -3437,6 +3692,7 @@ export class EmbedViewer {
     ro?.disconnect();
     this.settingsBar?.dispose();
     this.displayModeBar?.dispose();
+    this.gltfChromeBar?.dispose();
     this.paramsBar?.dispose();
     this.modelBar?.dispose();
     this.leftChrome?.remove();

@@ -1,5 +1,9 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
+import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
+import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
+import { getPickData, pickPathFromObject } from "./pick.js";
 import type { Value } from "./types.js";
 import {
   type MaterialLibrary,
@@ -25,15 +29,61 @@ export const SVG3DX_GLTF_PENDING = "svg3dxGltfPending";
 /** Mark hydrated glTF subtrees so scene clear does not dispose shared cache GPU resources. */
 export const SVG3DX_GLTF_INSTANCE = "svg3dxGltfInstance";
 
+/** Clip names available on a hydrated instance (viewer extension). */
+export const SVG3DX_GLTF_CLIP_NAMES = "svg3dxGltfClipNames";
+
+/** Requested clip name on a hydrated instance; empty / omitted = bind pose. */
+export const SVG3DX_GLTF_CLIP = "svg3dxGltfClip";
+
+/** XML `id` of the `s3dx:gltf` placeholder. Empty when the element has no id. */
+export const SVG3DX_GLTF_ELEMENT_ID = "svg3dxGltfElementId";
+
+/** Captured local TRS / morph weights used to restore bind pose. */
+const SVG3DX_GLTF_BIND_POSE = "svg3dxGltfBindPose";
+
+/** Original materials before wireframe / hidden-line overrides. */
+const SVG3DX_GLTF_SOLID_MATERIAL = "svg3dxGltfSolidMaterial";
+
+/** Display mode currently baked onto a hydrated glTF mesh. */
+const SVG3DX_GLTF_DISPLAY_MODE = "svg3dxGltfDisplayMode";
+
 export interface GltfPendingData {
   href: string;
   styles: Record<string, Value>;
   mode: string;
+  /** Viewer extension: named clip to play after hydrate. Empty = bind pose. */
+  clip?: string;
 }
 
-const cache = new Map<string, Promise<THREE.Group>>();
+export type GltfLoadedAsset = {
+  root: THREE.Group;
+  animations: THREE.AnimationClip[];
+};
+
+const cache = new Map<string, Promise<GltfLoadedAsset>>();
 
 export type GltfAssetUrlMap = Record<string, string>;
+
+let sharedDraco: DRACOLoader | null = null;
+
+/**
+ * Decoder files live beside this module so Vite's dependency prebundle cannot
+ * rewrite three's `import.meta.url` onto a path that returns the SPA HTML.
+ * A production bundler still rewrites these `new URL(..., import.meta.url)`s.
+ */
+const DRACO_DECODER_PATH = {
+  js: new URL("./vendor/draco/draco_wasm_wrapper.js", import.meta.url).href,
+  wasm: new URL("./vendor/draco/draco_decoder.wasm", import.meta.url).href,
+};
+
+function dracoLoader(): DRACOLoader {
+  if (!sharedDraco) {
+    sharedDraco = new DRACOLoader();
+    // Decoder files stay lazy until the first Draco asset.
+    sharedDraco.setDecoderPath(DRACO_DECODER_PATH);
+  }
+  return sharedDraco;
+}
 
 function safeDecodeUri(s: string): string {
   try {
@@ -180,7 +230,7 @@ export function resolveGltfUrl(
  * Remap buffer / texture URLs that GLTFLoader resolves relative to a blob: or
  * package entry so studio sidecars (and package-mode relatives) still load.
  */
-function makeLoader(
+export function makeGltfLoader(
   documentBaseUrl: string | undefined,
   assetUrls: GltfAssetUrlMap | undefined
 ): GLTFLoader {
@@ -197,26 +247,98 @@ function makeLoader(
     const resolved = resolveGltfUrl(url, documentBaseUrl, assetUrls);
     return resolved || url;
   });
-  return new GLTFLoader(manager);
+  const loader = new GLTFLoader(manager);
+  loader.setDRACOLoader(dracoLoader());
+  loader.setMeshoptDecoder(
+    MeshoptDecoder as unknown as Parameters<GLTFLoader["setMeshoptDecoder"]>[0]
+  );
+  return loader;
 }
 
-function loadGltfScene(
+function cloneGltfRoot(root: THREE.Group): THREE.Group {
+  return cloneSkinned(root) as THREE.Group;
+}
+
+export function clipNamesOf(animations: THREE.AnimationClip[]): string[] {
+  return animations.map((clip, i) => clip.name || `animation_${i}`);
+}
+
+type GltfBindPoseNode = {
+  node: THREE.Object3D;
+  position: THREE.Vector3;
+  quaternion: THREE.Quaternion;
+  scale: THREE.Vector3;
+  morph?: number[];
+};
+
+/** Snapshot the hydrated instance so a later empty clip can restore bind pose. */
+export function captureGltfBindPose(root: THREE.Object3D): void {
+  const pose: GltfBindPoseNode[] = [];
+  root.traverse((node) => {
+    const mesh = node as THREE.Mesh;
+    pose.push({
+      node,
+      position: node.position.clone(),
+      quaternion: node.quaternion.clone(),
+      scale: node.scale.clone(),
+      morph:
+        mesh.isMesh && mesh.morphTargetInfluences
+          ? mesh.morphTargetInfluences.slice()
+          : undefined,
+    });
+  });
+  root.userData[SVG3DX_GLTF_BIND_POSE] = pose;
+}
+
+/** Restore TRS, morph weights, and skeleton bind pose captured at hydrate. */
+export function restoreGltfBindPose(root: THREE.Object3D): void {
+  const pose = root.userData[SVG3DX_GLTF_BIND_POSE] as
+    | GltfBindPoseNode[]
+    | undefined;
+  if (!pose) return;
+  for (const entry of pose) {
+    entry.node.position.copy(entry.position);
+    entry.node.quaternion.copy(entry.quaternion);
+    entry.node.scale.copy(entry.scale);
+    if (entry.morph) {
+      const influences = (entry.node as THREE.Mesh).morphTargetInfluences;
+      if (influences) {
+        for (let i = 0; i < influences.length; i++) {
+          influences[i] = entry.morph[i] ?? 0;
+        }
+      }
+    }
+    const skinned = entry.node as THREE.SkinnedMesh;
+    if (skinned.isSkinnedMesh) skinned.skeleton.pose();
+  }
+  root.updateMatrixWorld(true);
+}
+
+/**
+ * Load (or cache-hit) a glTF asset and return a skinned-safe clone plus clips.
+ */
+export function loadGltfAsset(
   url: string,
   documentBaseUrl: string | undefined,
   assetUrls: GltfAssetUrlMap | undefined
-): Promise<THREE.Group> {
+): Promise<GltfLoadedAsset> {
   const hit = cache.get(url);
-  if (hit) return hit.then((g) => g.clone(true));
-  const loader = makeLoader(documentBaseUrl, assetUrls);
-  let pending: Promise<THREE.Group>;
-  pending = new Promise<THREE.Group>((resolve, reject) => {
+  if (hit) {
+    return hit.then((cached) => ({
+      root: cloneGltfRoot(cached.root),
+      animations: cached.animations,
+    }));
+  }
+  const loader = makeGltfLoader(documentBaseUrl, assetUrls);
+  let pending: Promise<GltfLoadedAsset>;
+  pending = new Promise<GltfLoadedAsset>((resolve, reject) => {
     loader.load(
       url,
       (gltf) => {
         const root = new THREE.Group();
         root.name = "gltf-asset";
         root.add(gltf.scene);
-        resolve(root);
+        resolve({ root, animations: gltf.animations ?? [] });
       },
       undefined,
       (err) => reject(err)
@@ -227,7 +349,10 @@ function loadGltfScene(
     throw err;
   });
   cache.set(url, pending);
-  return pending.then((g) => g.clone(true));
+  return pending.then((cached) => ({
+    root: cloneGltfRoot(cached.root),
+    animations: cached.animations,
+  }));
 }
 
 /**
@@ -252,7 +377,7 @@ function applyOptionalAppearance(
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
-    // clone(true) shares materials with the cache — clone before mutating.
+    // clone shares materials with the cache — clone before mutating.
     const src = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     const cloned = src.map((mat) => {
       if (!mat || !("color" in mat)) return mat;
@@ -274,22 +399,61 @@ function applyOptionalAppearance(
   });
 }
 
-/** Map viewer display mode onto hydrated glTF meshes (clone materials first). */
-function applyDisplayMode(
+function disposeGltfEdgeLines(mesh: THREE.Mesh): void {
+  const stale = mesh.children.filter((child) => child.userData.svg3dxGltfEdges);
+  for (const child of stale) {
+    mesh.remove(child);
+    const line = child as THREE.LineSegments;
+    line.geometry?.dispose();
+    const mat = line.material;
+    if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+    else mat?.dispose();
+  }
+  delete mesh.userData.svg3dxGltfEdges;
+}
+
+function restoreGltfSolidMaterials(mesh: THREE.Mesh): void {
+  const solid = mesh.userData[SVG3DX_GLTF_SOLID_MATERIAL] as
+    | THREE.Material
+    | THREE.Material[]
+    | undefined;
+  if (!solid) return;
+  const current = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  const keep = new Set(Array.isArray(solid) ? solid : [solid]);
+  for (const mat of current) {
+    if (mat && !keep.has(mat) && mat.userData.svg3dxOwnedMaterial) mat.dispose();
+  }
+  mesh.material = solid;
+}
+
+/**
+ * Map viewer display mode onto hydrated glTF meshes (clone materials first).
+ * Re-applying a different mode restores the solid materials first so a host
+ * can switch solid ↔ wireframe ↔ hidden-line on a standalone preview.
+ */
+export function applyGltfDisplayMode(
   root: THREE.Object3D,
   mode: string,
   styles?: Record<string, Value>,
   library?: MaterialLibrary
 ): void {
-  if (mode !== "wireframe" && mode !== "hidden-line") return;
-
+  const wantEdges = mode === "wireframe" || mode === "hidden-line";
   const appearance =
     styles && library ? resolveAppearance(styles, library) : null;
 
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.geometry) return;
-    if (mesh.userData.svg3dxGltfEdges) return;
+    if (mesh.userData[SVG3DX_GLTF_DISPLAY_MODE] === mode) return;
+
+    disposeGltfEdgeLines(mesh);
+    restoreGltfSolidMaterials(mesh);
+    mesh.userData[SVG3DX_GLTF_DISPLAY_MODE] = wantEdges ? mode : "solid";
+    if (!wantEdges) return;
+
+    if (mesh.userData[SVG3DX_GLTF_SOLID_MATERIAL] == null) {
+      mesh.userData[SVG3DX_GLTF_SOLID_MATERIAL] = mesh.material;
+    }
 
     const src = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     const cloned = src.map((mat) => {
@@ -309,7 +473,10 @@ function applyDisplayMode(
     const lineMat =
       mode === "wireframe" && appearance
         ? toThreeLineMaterial(appearance)
-        : new THREE.LineBasicMaterial({ color: 0x222222 });
+        : new THREE.LineBasicMaterial({
+            // Wireframe hides faces, so dark crease lines vanish on a dark viewport.
+            color: mode === "wireframe" ? 0xd0d7de : 0x222222,
+          });
     const line = new THREE.LineSegments(edges, lineMat);
     line.userData.svg3dxGltfEdges = true;
     mesh.add(line);
@@ -317,9 +484,227 @@ function applyDisplayMode(
   });
 }
 
+export function findGltfClip(
+  animations: THREE.AnimationClip[],
+  name: string
+): THREE.AnimationClip | undefined {
+  const want = name.trim();
+  if (!want) return undefined;
+  const named = animations.find((clip) => clip.name === want);
+  if (named) return named;
+  const idx = /^animation_(\d+)$/.exec(want);
+  if (idx) {
+    const i = Number(idx[1]);
+    return animations[i];
+  }
+  return undefined;
+}
+
+export type GltfClipBinding = {
+  mixer: THREE.AnimationMixer;
+  root: THREE.Object3D;
+  instance: THREE.Object3D;
+  clipName: string;
+  duration: number;
+};
+
+/** One playing glTF clip, for the studio animation timeline. */
+export type GltfClipTrack = {
+  path: string;
+  /** XML `id` of the `s3dx:gltf` element. Empty when the node has no id. */
+  id: string;
+  clip: string;
+  duration: number;
+};
+
+/**
+ * Per-scene glTF clip players (viewer extension). Empty clip = no mixer.
+ */
+export class GltfClipRuntime {
+  private bindings: GltfClipBinding[] = [];
+  private playing = true;
+  /** Shared clip clock (seconds). Loops visually against the longest clip. */
+  private time = 0;
+
+  get hasClips(): boolean {
+    return this.bindings.length > 0;
+  }
+
+  get isPlaying(): boolean {
+    return this.playing && this.bindings.length > 0;
+  }
+
+  clear(): void {
+    for (const bind of this.bindings) {
+      bind.mixer.stopAllAction();
+      bind.mixer.uncacheRoot(bind.root);
+      restoreGltfBindPose(bind.instance);
+    }
+    this.bindings = [];
+    this.time = 0;
+  }
+
+  setPlaying(playing: boolean): void {
+    this.playing = playing;
+    for (const bind of this.bindings) {
+      bind.mixer.timeScale = playing ? 1 : 0;
+    }
+  }
+
+  update(delta: number): void {
+    if (!this.playing) return;
+    this.time += delta;
+    for (const bind of this.bindings) {
+      bind.mixer.update(delta);
+    }
+  }
+
+  getTime(): number {
+    return this.time;
+  }
+
+  /** Longest bound clip duration, or 0 when nothing is playing. */
+  getDuration(): number {
+    let max = 0;
+    for (const bind of this.bindings) {
+      max = Math.max(max, bind.duration);
+    }
+    return max;
+  }
+
+  /** Playhead wrapped onto `[0, duration)` so a looping clip stays on the axis. */
+  scrubberTime(): number {
+    const axis = this.getDuration();
+    if (axis <= 1e-9) return 0;
+    const t = Math.max(0, this.time);
+    return t % axis;
+  }
+
+  /**
+   * Seek every bound clip. Each mixer wraps by its own duration so a shorter
+   * clip keeps looping while the shared clock follows the longest one.
+   */
+  setTime(timeSecs: number): void {
+    this.time = Math.max(0, timeSecs);
+    for (const bind of this.bindings) {
+      const local =
+        bind.duration > 1e-9 ? this.time % bind.duration : this.time;
+      // `mixer.setTime` advances by `timeScale`, which is 0 while paused.
+      const scale = bind.mixer.timeScale;
+      bind.mixer.timeScale = 1;
+      bind.mixer.setTime(local);
+      bind.mixer.timeScale = scale;
+    }
+  }
+
+  listTracks(): GltfClipTrack[] {
+    const tracks: GltfClipTrack[] = [];
+    for (const bind of this.bindings) {
+      // Studio keeps hidden defs-world clones in the scene. Those copies also
+      // play the clip, but the timeline should list only what is on screen.
+      if (!instancePresented(bind.instance)) continue;
+      tracks.push({
+        path: pickPathFromObject(bind.instance) ?? "",
+        id: gltfElementId(bind.instance),
+        clip: bind.clipName,
+        duration: bind.duration,
+      });
+    }
+    return tracks;
+  }
+
+  /**
+   * Bind mixers for hydrated instances that request a clip.
+   * `animationsFor` supplies clips for that instance (standalone or cached).
+   */
+  bindFromRoot(
+    root: THREE.Object3D,
+    animationsFor: (instance: THREE.Object3D) => THREE.AnimationClip[]
+  ): void {
+    this.clear();
+    root.traverse((obj) => {
+      if (!obj.userData?.[SVG3DX_GLTF_INSTANCE]) return;
+      const clipName = String(obj.userData[SVG3DX_GLTF_CLIP] ?? "").trim();
+      if (!clipName) return;
+      const animations = animationsFor(obj);
+      const clip = findGltfClip(animations, clipName);
+      if (!clip) {
+        console.warn(
+          `[svg3dx-viewer] glTF clip '${clipName}' not found; showing bind pose`
+        );
+        return;
+      }
+      const target = obj.children[0] ?? obj;
+      const mixer = new THREE.AnimationMixer(target);
+      const action = mixer.clipAction(clip);
+      action.setLoop(THREE.LoopRepeat, Infinity);
+      action.play();
+      mixer.timeScale = this.playing ? 1 : 0;
+      this.bindings.push({
+        mixer,
+        root: target,
+        instance: obj,
+        clipName,
+        duration: clip.duration,
+      });
+    });
+  }
+}
+
+/** XML id of the glTF placeholder. The hydrated bridge has no document id. */
+function gltfElementId(instance: THREE.Object3D): string {
+  const host = instance.parent;
+  const id = host?.userData?.[SVG3DX_GLTF_ELEMENT_ID];
+  return typeof id === "string" ? id.trim() : "";
+}
+
+function instancePresented(obj: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if (!cur.visible) return false;
+    cur = cur.parent;
+  }
+  return true;
+}
+
+function instanceMatchesTreePath(
+  instance: THREE.Object3D,
+  treePath: string
+): boolean {
+  let cur: THREE.Object3D | null = instance;
+  while (cur) {
+    const pick = getPickData(cur);
+    if (pick?.treePath === treePath || pick?.defsPath === treePath) return true;
+    cur = cur.parent;
+  }
+  return false;
+}
+
+export function collectGltfClipNames(
+  root: THREE.Object3D,
+  treePath?: string
+): string[] {
+  const names = new Set<string>();
+  const want = treePath?.trim();
+  root.traverse((obj) => {
+    if (want && !obj.userData?.[SVG3DX_GLTF_INSTANCE]) return;
+    if (want && !instanceMatchesTreePath(obj, want)) return;
+    const list = obj.userData?.[SVG3DX_GLTF_CLIP_NAMES];
+    if (!Array.isArray(list)) return;
+    for (const name of list) {
+      if (typeof name === "string" && name) names.add(name);
+    }
+  });
+  return [...names];
+}
+
 export type GltfHydrateHooks = {
   /** After a glTF asset is attached under its placeholder. */
-  afterInstance?: (placeholder: THREE.Object3D, instance: THREE.Object3D) => void;
+  afterInstance?: (
+    placeholder: THREE.Object3D,
+    instance: THREE.Object3D,
+    animations: THREE.AnimationClip[]
+  ) => void;
 };
 
 /**
@@ -377,9 +762,10 @@ export async function hydrateGltfPlaceholders(
         return;
       }
       try {
-        const asset = await loadGltfScene(url, documentBaseUrl, assetUrls);
+        const loaded = await loadGltfAsset(url, documentBaseUrl, assetUrls);
+        const asset = loaded.root;
         applyOptionalAppearance(asset, data.styles ?? {}, library);
-        applyDisplayMode(
+        applyGltfDisplayMode(
           asset,
           data.mode ?? "solid",
           data.styles ?? {},
@@ -388,9 +774,13 @@ export async function hydrateGltfPlaceholders(
         const bridge = new THREE.Group();
         bridge.name = "gltf-y-up-to-z-up";
         bridge.userData[SVG3DX_GLTF_INSTANCE] = true;
+        bridge.userData[SVG3DX_GLTF_CLIP_NAMES] = clipNamesOf(loaded.animations);
+        bridge.userData[SVG3DX_GLTF_CLIP] = (data.clip ?? "").trim();
+        bridge.userData.svg3dxGltfAnimations = loaded.animations;
         bridge.applyMatrix4(GLTF_Y_UP_TO_Z_UP);
         bridge.add(asset);
-        hooks.afterInstance?.(placeholder, bridge);
+        captureGltfBindPose(bridge);
+        hooks.afterInstance?.(placeholder, bridge, loaded.animations);
         placeholder.add(bridge);
       } catch (err) {
         console.warn(
@@ -409,4 +799,9 @@ export async function hydrateGltfPlaceholders(
  */
 export function clearGltfCache(): void {
   cache.clear();
+}
+
+export function disposeGltfDecoders(): void {
+  sharedDraco?.dispose();
+  sharedDraco = null;
 }

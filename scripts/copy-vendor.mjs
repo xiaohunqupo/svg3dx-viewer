@@ -17,6 +17,12 @@ if (!fs.existsSync(srcDir)) {
 
 fs.mkdirSync(destDir, { recursive: true });
 for (const name of fs.readdirSync(srcDir)) {
+  const from = path.join(srcDir, name);
+  const to = path.join(destDir, name);
+  if (fs.statSync(from).isDirectory()) {
+    fs.cpSync(from, to, { recursive: true });
+    continue;
+  }
   if (!name.endsWith(".js") && !name.endsWith(".d.ts")) continue;
-  fs.copyFileSync(path.join(srcDir, name), path.join(destDir, name));
+  fs.copyFileSync(from, to);
 }
