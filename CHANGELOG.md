@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.25] - 2026-12-22
+
+Depends on `svg3dx-ffi-wasm@^0.2.15`.
+
 ### Added
 
 - Standalone glTF / GLB display via `loadGltf` / `listGltfClips`; document `s3dx:gltf` and file open share one loader
@@ -26,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Standalone glTF load dismisses the top progress line after the model is shown
 - Animation timeline lists a playing glTF clip once, skipping the hidden defs copy Studio keeps for the defs view
 - glTF timeline tracks include the `s3dx:gltf` element id when the node has one
+
+### Changed
+
+- Require `svg3dx-ffi-wasm@^0.2.15` (core 0.2.15: `s3dx:gltf` `clip` pass-through)
 
 ## [0.2.24] - 2026-12-21
 
@@ -345,6 +353,7 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.25]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.24...v0.2.25
 [0.2.24]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.23...v0.2.24
 [0.2.23]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.22...v0.2.23
 [0.2.22]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.21...v0.2.22
