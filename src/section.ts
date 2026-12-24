@@ -5,6 +5,10 @@ import {
   parseFillRule,
   type Profile2D,
 } from "./profile.js";
+import {
+  layoutTextProfiles,
+  textLayoutFromShape,
+} from "./fontOutlines.js";
 
 export type Section2D = {
   /** Closed or open polyline in section (u,v); first ≠ last when closed. */
@@ -696,6 +700,28 @@ export function parseSectionShapes2D(
     const shape = asMap(raw as Value);
     if (!shape) continue;
     const tag = typeof shape.tag === "string" ? shape.tag : "";
+    if (tag === "text") {
+      for (const prof of layoutTextProfiles(
+        textLayoutFromShape(shape),
+        Math.max(4, Math.round(circleSegs / 4))
+      )) {
+        out.push({
+          ring: prof.outer.points,
+          closed: true,
+          tag,
+          edgeGroups: prof.outer.edgeGroups.slice(),
+        });
+        for (const hole of prof.holes) {
+          out.push({
+            ring: hole.points,
+            closed: true,
+            tag,
+            edgeGroups: hole.edgeGroups.slice(),
+          });
+        }
+      }
+      continue;
+    }
     for (const poly of shapeToPolylines2D(shape, circleSegs)) {
       if (poly.points.length < 2) continue;
       out.push({
@@ -727,6 +753,15 @@ export function parseSectionProfiles2D(
     if (!shape) continue;
     const tag = typeof shape.tag === "string" ? shape.tag : "";
     const fillRule = parseFillRule(shape["fill-rule"]);
+    if (tag === "text") {
+      for (const prof of layoutTextProfiles(
+        textLayoutFromShape(shape),
+        Math.max(4, Math.round(circleSegs / 4))
+      )) {
+        out.push({ ...prof, tag, fillRule: "nonzero" });
+      }
+      continue;
+    }
     const polys = shapeToPolylines2D(shape, circleSegs).filter(
       (p) => p.points.length >= 2
     );

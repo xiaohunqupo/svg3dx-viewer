@@ -9,6 +9,8 @@ export interface EvaluationResult {
   materials?: MaterialDesc[];
   /** Document-defined textures from `<s3dx:textures>`. */
   textures?: TextureDesc[];
+  /** Document-defined fonts from `<s3dx:fonts>`. */
+  fonts?: FontDesc[];
   active_model: string | null;
   warnings: string[];
   /** SMIL-shaped animation descriptors (draft 0.2 §10). */
@@ -79,6 +81,12 @@ export interface MaterialDesc {
   normal_map?: string | null;
   occlusion_map?: string | null;
   orm_map?: string | null;
+}
+
+export interface FontDesc {
+  family: string;
+  href?: string | null;
+  valid?: boolean;
 }
 
 export interface TextureDesc {

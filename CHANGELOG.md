@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Section SVG `<text>` and positioned `<s3dx:text>` draw glyph faces from OTF/TTF outlines; document `<s3dx:font>` files load asynchronously, with host default Noto Sans SC when the requested family or glyph is missing
+- Construct children (`extrude` / `revolve` / `loft` / `sweep`) consume the same holed glyph profiles
+
+### Changed
+
+- Paper SVG `<text>` uses Noto Sans SC outlines for Latin and CJK; the canvas label remains only when the default font file fails to load
+- `<s3dx:text>` ignores `opacity`; glyph alpha is `fill` A times material color A
+- Section SVG `<text>` and `<s3dx:text>` honor `dominant-baseline` together with `text-anchor` when placing `(x, y)`
+- Paper SVG `<text>` honors `dominant-baseline` when placing the label on `y`
+
+### Fixed
+
+- Glyph outline rings are marked as sampled curves so loft does not densify every chord
+- Nonzero glyph fill keeps solid islands inside holes, so characters such as 回, 日, and 国 retain their inner strokes
+- SVG `<text>` whose characters are missing from the bundled Helvetiker outlines (including CJK) now draws with a system-font canvas label in the 3D view instead of `?` placeholders
+
 ## [0.2.25] - 2026-12-22
 
 Depends on `svg3dx-ffi-wasm@^0.2.15`.

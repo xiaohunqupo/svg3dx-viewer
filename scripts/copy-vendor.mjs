@@ -26,3 +26,10 @@ for (const name of fs.readdirSync(srcDir)) {
   if (!name.endsWith(".js") && !name.endsWith(".d.ts")) continue;
   fs.copyFileSync(from, to);
 }
+
+const fontSrc = path.join(root, "src", "assets", "fonts");
+const fontDest = path.join(root, "dist", "assets", "fonts");
+if (fs.existsSync(fontSrc)) {
+  fs.mkdirSync(fontDest, { recursive: true });
+  fs.cpSync(fontSrc, fontDest, { recursive: true });
+}

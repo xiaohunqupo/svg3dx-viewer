@@ -187,6 +187,15 @@ export { pathToPoints } from "./curves.js";
 export { pointsFromValue, flattenNumbers } from "./valuePoints.js";
 export { buildSvg2dObjects, getDefaultSvg2dFont } from "./svg2d.js";
 export {
+  DEFAULT_FONT_FAMILY,
+  ensureDefaultFont,
+  layoutTextProfiles,
+  syncDocumentFonts,
+  takeFontWarnings,
+  textFontsReady,
+} from "./fontOutlines.js";
+export type { TextLayout } from "./fontOutlines.js";
+export {
   isSvg3dxDocument,
   emptyEvaluationResult,
 } from "./documentKind.js";

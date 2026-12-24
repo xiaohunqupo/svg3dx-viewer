@@ -795,6 +795,32 @@ export function buildPrimitive(
         library
       );
     }
+    case "text": {
+      // Text transparency is fill alpha × material color alpha; opacity is ignored.
+      const textStyles = { ...styles };
+      delete textStyles.opacity;
+      return buildSectionObject(
+        {
+          shapes: [
+            {
+              tag: "text",
+              text: param(params, "text") ?? "",
+              x: param(params, "x") ?? 0,
+              y: param(params, "y") ?? 0,
+              "font-size": param(params, "font-size") ?? 16,
+              "font-family": param(params, "font-family") ?? "Noto Sans SC",
+              "text-anchor": param(params, "text-anchor") ?? "start",
+              "dominant-baseline":
+                param(params, "dominant-baseline") ?? "alphabetic",
+            },
+          ],
+        } as Value,
+        transform,
+        mode,
+        textStyles,
+        library
+      );
+    }
     case "pipe": {
       const outerR = num(param(params, "radius"), 1);
       if (!isPositive(outerR)) return null;

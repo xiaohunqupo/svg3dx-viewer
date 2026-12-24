@@ -24,6 +24,23 @@ describe("fill-rule profile holes", () => {
     expect(profiles.every((p) => p.holes.length === 0)).toBe(true);
   });
 
+  it("nonzero: island inside a hole stays a solid profile", () => {
+    const outer = parseSvgPathSubpaths2D("M0 0 H100 V100 H0 Z")[0]!;
+    const hole = parseSvgPathSubpaths2D("M15 15 H85 V85 H15 Z")[0]!;
+    hole.points.reverse();
+    hole.edgeGroups = [...hole.edgeGroups].reverse();
+    const island = parseSvgPathSubpaths2D("M30 30 H70 V70 H30 Z")[0]!;
+    const islandHole = parseSvgPathSubpaths2D("M40 40 H60 V60 H40 Z")[0]!;
+    islandHole.points.reverse();
+    islandHole.edgeGroups = [...islandHole.edgeGroups].reverse();
+    const profiles = classifyProfiles2D(
+      [outer, hole, island, islandHole],
+      "nonzero"
+    );
+    expect(profiles).toHaveLength(2);
+    expect(profiles.every((p) => p.holes.length === 1)).toBe(true);
+  });
+
   it("nonzero: opposite winding child becomes a hole", () => {
     const outer = parseSvgPathSubpaths2D("M0 0 H100 V100 H0 Z")[0]!;
     const inner = parseSvgPathSubpaths2D("M25 25 H75 V75 H25 Z")[0]!;

@@ -83,6 +83,11 @@ import {
   initWasm,
   type ParamMap,
 } from "./wasm.js";
+import {
+  ensureDefaultFont,
+  syncDocumentFonts,
+  takeFontWarnings,
+} from "./fontOutlines.js";
 import type { EvalBatch, EvaluationResult, UpdateResult } from "./types.js";
 import { PlaneHelper } from "./PlaneHelper.js";
 import { collectClockTracks } from "./animation/collectTracks.js";
@@ -2632,6 +2637,20 @@ export class EmbedViewer {
     return this.finalizeReload(result, gen, options);
   }
 
+  /** Fold glyph/baseline warnings collected while meshing into the host result. */
+  private mergeFontWarnings(result: EvaluationResult): EvaluationResult {
+    const extra = takeFontWarnings();
+    if (!extra.length) return result;
+    const warnings = [...result.warnings];
+    for (const warning of extra) {
+      if (!warnings.includes(warning)) warnings.push(warning);
+    }
+    const merged = { ...result, warnings };
+    this.lastResult = merged;
+    this.onWarnings?.(warnings);
+    return merged;
+  }
+
   private async finalizeReload(
     result: EvaluationResult,
     gen: number,
@@ -2644,9 +2663,11 @@ export class EmbedViewer {
     const showProgress = options.showProgress === true;
     const soft = options.soft === true;
     if (gen !== this.reloadGeneration) {
+      takeFontWarnings();
       this.setLoadProgress(null);
       return this.lastResult ?? result;
     }
+    result = this.mergeFontWarnings(result);
     this.refreshSeedFromSession();
     this.bindGltfClips();
     this.syncAnimationsAfterBind(result, !soft);
@@ -2932,6 +2953,12 @@ export class EmbedViewer {
           documentBaseUrl: this.documentBaseUrl,
           assetUrls: this.documentAssetUrls,
         });
+        await ensureDefaultFont();
+        await syncDocumentFonts(
+          undefined,
+          this.documentBaseUrl,
+          this.documentAssetUrls as Record<string, string> | undefined
+        );
         this.viewer.beginProgressiveBind(
           {
             models,

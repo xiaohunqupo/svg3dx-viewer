@@ -2,6 +2,11 @@ import * as THREE from "three";
 import { Font, FontLoader } from "three/addons/loaders/FontLoader.js";
 import { SVGLoader } from "three/addons/loaders/SVGLoader.js";
 import helvetikerRegular from "./assets/helvetiker_regular.typeface.json";
+import {
+  defaultFontReady,
+  layoutPaperTextShapes,
+  paperBaselineShift,
+} from "./fontOutlines.js";
 
 const S3DX_NS_0_2 = "urn:s3dx:draft:0.2";
 
@@ -24,6 +29,8 @@ export function getDefaultSvg2dFont(): Font {
  * at world Y = W, write `y="-W"` (same X as the 3D content).
  *
  * Text uses font outline → ShapeGeometry (vector mesh, stays sharp when zoomed).
+ * Glyphs come from the host default Noto Sans SC outlines. Canvas labels are
+ * used only when that font file failed to load.
  * Supported: text, rect, circle, ellipse, line, polyline, polygon, path, g,
  * local `#id` `<use>`; element `transform` and root `viewBox` are applied.
  * `<image>` and external `<use>` are skipped (warn once). Presentation
@@ -49,6 +56,7 @@ export function buildSvg2dObjects(
     fontFamily: "sans-serif",
     opacity: 1,
     textAnchor: "start",
+    dominantBaseline: "alphabetic",
   };
 
   const useStack = new Set<string>();
@@ -75,6 +83,7 @@ interface StyleCtx {
   fontFamily: string;
   opacity: number;
   textAnchor: "start" | "middle" | "end";
+  dominantBaseline: string;
 }
 
 function isS3dx(el: Element): boolean {
@@ -311,8 +320,16 @@ function mergeStyle(base: StyleCtx, el: Element): StyleCtx {
     const n = Number(op);
     if (Number.isFinite(n)) next.opacity = n;
   }
-  const ta = pick("text-anchor", "text-anchor") ?? el.getAttribute("textAnchor");
+  const ta = (
+    pick("text-anchor", "text-anchor") ??
+    el.getAttribute("textAnchor") ??
+    ""
+  ).trim();
   if (ta === "start" || ta === "middle" || ta === "end") next.textAnchor = ta;
+  const baseline =
+    pick("dominant-baseline", "dominant-baseline") ??
+    el.getAttribute("dominantBaseline");
+  if (baseline) next.dominantBaseline = baseline.trim();
   return next;
 }
 
@@ -339,6 +356,37 @@ function makeText(el: Element, ctx: StyleCtx, font: Font): THREE.Object3D | null
   const x = numAttr(el, "x", 0);
   const y = numAttr(el, "y", 0);
   const fontSize = ctx.fontSize;
+  const fill = ctx.fill === "none" ? "#2563eb" : ctx.fill;
+
+  // Default Noto Sans SC outlines (Latin + CJK). Canvas is only used when the
+  // bundled font file failed to load.
+  if (defaultFontReady()) {
+    const shapes = layoutPaperTextShapes({
+      text: content,
+      x: 0,
+      y: 0,
+      fontSize,
+      fontFamily: ctx.fontFamily,
+      textAnchor: ctx.textAnchor,
+      dominantBaseline: ctx.dominantBaseline,
+    });
+    if (shapes.length) {
+      const geometry = new THREE.ShapeGeometry(shapes);
+      geometry.scale(1, -1, 1);
+      const mat = fillMaterial({ ...ctx, fill });
+      if (!mat) return null;
+      const mesh = new THREE.Mesh(geometry, mat);
+      mesh.position.set(x, y, 0.05);
+      mesh.name = "svg2d:text";
+      mesh.userData.svg3dxSvg2d = true;
+      return mesh;
+    }
+  }
+
+  if (!fontCoversText(font, content)) {
+    const canvasMesh = makeCanvasText(content, { ...ctx, fill }, x, y);
+    if (canvasMesh) return canvasMesh;
+  }
 
   const shapes = font.generateShapes(content, fontSize);
   if (!shapes.length) return null;
@@ -350,18 +398,142 @@ function makeText(el: Element, ctx: StyleCtx, font: Font): THREE.Object3D | null
     let dx = -bb.min.x;
     if (ctx.textAnchor === "middle") dx = -bb.min.x - width / 2;
     else if (ctx.textAnchor === "end") dx = -bb.min.x - width;
-    geometry.translate(dx, 0, 0);
+    geometry.translate(dx, paperShift(ctx, content, fontSize), 0);
   }
   // Glyphs grow +Y in font space; after parent scale.y=-1 they read upright in SVG.
   geometry.scale(1, -1, 1);
 
   const mat = fillMaterial({
     ...ctx,
-    fill: ctx.fill === "none" ? "#2563eb" : ctx.fill,
+    fill,
   });
   if (!mat) return null;
   const mesh = new THREE.Mesh(geometry, mat);
   mesh.position.set(x, y, 0.05);
+  mesh.name = "svg2d:text";
+  mesh.userData.svg3dxSvg2d = true;
+  return mesh;
+}
+
+function paperShift(ctx: StyleCtx, content: string, fontSize: number): number {
+  return paperBaselineShift({
+    text: content,
+    x: 0,
+    y: 0,
+    fontSize,
+    fontFamily: ctx.fontFamily,
+    textAnchor: ctx.textAnchor,
+    dominantBaseline: ctx.dominantBaseline,
+  });
+}
+
+function fontCoversText(font: Font, content: string): boolean {
+  const glyphs = (
+    font as Font & { data?: { glyphs?: Record<string, unknown> } }
+  ).data?.glyphs;
+  if (!glyphs) return false;
+  for (const ch of content) {
+    if (!glyphs[ch]) return false;
+  }
+  return true;
+}
+
+function canvasFontFamily(family: string): string {
+  const trimmed = family.trim() || "sans-serif";
+  if (
+    /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-sans-serif)$/i.test(
+      trimmed
+    )
+  ) {
+    return trimmed;
+  }
+  if (trimmed.includes(",")) return `${trimmed}, sans-serif`;
+  return `"${trimmed.replace(/"/g, "")}", sans-serif`;
+}
+
+/**
+ * System-font label for glyphs the outline face cannot draw.
+ * Parented under svg2d-content (`scale.y = -1`); local `scale.y = -1` cancels
+ * that mirror so the canvas plane stays upright in world space.
+ */
+function makeCanvasText(
+  content: string,
+  ctx: StyleCtx,
+  x: number,
+  y: number
+): THREE.Mesh | null {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  const g = canvas.getContext("2d");
+  if (!g) return null;
+
+  const fontSize = Math.max(ctx.fontSize, 1);
+  const dpr = 4;
+  const drawSize = fontSize * dpr;
+  const pad = Math.ceil(drawSize * 0.2);
+  g.font = `${drawSize}px ${canvasFontFamily(ctx.fontFamily)}`;
+  const metrics = g.measureText(content);
+  const textWidth =
+    metrics.width > 0 ? metrics.width : drawSize * Math.max(content.length, 1) * 0.6;
+  const ascent =
+    metrics.actualBoundingBoxAscent > 0
+      ? metrics.actualBoundingBoxAscent
+      : drawSize * 0.8;
+  const descent =
+    metrics.actualBoundingBoxDescent > 0
+      ? metrics.actualBoundingBoxDescent
+      : drawSize * 0.25;
+
+  canvas.width = Math.max(1, Math.ceil(textWidth + pad * 2));
+  canvas.height = Math.max(1, Math.ceil(ascent + descent + pad * 2));
+  // Resizing the canvas resets 2D state.
+  g.font = `${drawSize}px ${canvasFontFamily(ctx.fontFamily)}`;
+  g.textAlign = "left";
+  g.textBaseline = "alphabetic";
+  g.globalAlpha = 1;
+  let color: THREE.Color;
+  try {
+    color = new THREE.Color(ctx.fill);
+  } catch {
+    color = new THREE.Color("#888888");
+  }
+  g.fillStyle = `#${color.getHexString()}`;
+  g.fillText(content, pad, pad + ascent);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.userData.svg3dxOwnedTexture = true;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+
+  const worldW = canvas.width / dpr;
+  const worldH = canvas.height / dpr;
+  const geometry = new THREE.PlaneGeometry(worldW, worldH);
+  const baselineFromBottom = (canvas.height - (pad + ascent)) / dpr;
+  const baselineY = -worldH / 2 + baselineFromBottom;
+  const textLeft = -worldW / 2 + pad / dpr;
+  const textRight = textLeft + textWidth / dpr;
+  let anchorX = textLeft;
+  if (ctx.textAnchor === "middle") anchorX = (textLeft + textRight) / 2;
+  else if (ctx.textAnchor === "end") anchorX = textRight;
+  geometry.translate(-anchorX, -baselineY, 0);
+  geometry.translate(0, paperShift(ctx, content, fontSize), 0);
+
+  const mat = new THREE.MeshBasicMaterial({
+    map: texture,
+    color: 0xffffff,
+    transparent: true,
+    opacity: ctx.opacity,
+    side: THREE.DoubleSide,
+    depthWrite: ctx.opacity >= 1,
+    alphaTest: 0.05,
+    toneMapped: false,
+  });
+  const mesh = new THREE.Mesh(geometry, mat);
+  mesh.position.set(x, y, 0.05);
+  mesh.scale.y = -1;
   mesh.name = "svg2d:text";
   mesh.userData.svg3dxSvg2d = true;
   return mesh;

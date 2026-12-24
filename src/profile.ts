@@ -116,6 +116,21 @@ export function classifyProfiles2D(
 
   const profiles: Profile2D[] = [];
 
+  const windingSign = (pts: THREE.Vector2[]): number => {
+    const a = ringArea(pts);
+    return a > 0 ? 1 : a < 0 ? -1 : 0;
+  };
+  // Nonzero fill: a ring is solid when the winding just inside it is non-zero.
+  // Islands sitting in a hole (回, 日, 国) have the opposite winding of that hole.
+  const winding = closed.map(() => 0);
+  const order = closed.map((_, i) => i).sort((a, b) => depthOf[a]! - depthOf[b]!);
+  for (const i of order) {
+    const parent = parentOf[i]!;
+    winding[i] =
+      windingSign(pts[i]!) + (parent >= 0 ? winding[parent]! : 0);
+  }
+  const filled = winding.map((w) => w !== 0);
+
   if (fillRule === "evenodd") {
     for (let i = 0; i < nodes.length; i++) {
       if (depthOf[i]! % 2 !== 0) continue;
@@ -131,17 +146,12 @@ export function classifyProfiles2D(
   }
 
   for (let i = 0; i < nodes.length; i++) {
-    if (parentOf[i]! >= 0) {
-      const p = parentOf[i]!;
-      const same =
-        Math.sign(ringArea(pts[i]!)) === Math.sign(ringArea(pts[p]!));
-      if (!same) continue;
-    }
+    if (!filled[i]) continue;
+    const p = parentOf[i]!;
+    if (p >= 0 && filled[p]) continue;
     const holes: ParsedPolyline2D[] = [];
     for (const c of nodes[i]!.children) {
-      const opposite =
-        Math.sign(ringArea(pts[c]!)) !== Math.sign(ringArea(pts[i]!));
-      if (opposite) holes.push(closed[c]!.sp);
+      if (!filled[c]) holes.push(closed[c]!.sp);
     }
     profiles.push({ outer: closed[i]!.sp, holes, fillRule });
   }

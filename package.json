@@ -14,6 +14,7 @@
   "files": [
     "dist",
     "src",
+    "src/assets/fonts",
     "README.md",
     "CHANGELOG.md",
     "LICENSE-MIT",
@@ -31,6 +32,7 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
+    "opentype.js": "^1.3.4",
     "svg3dx-ffi-wasm": "^0.2.15",
     "three-bvh-csg": "^0.0.19",
     "three-mesh-bvh": "^0.10.1"
@@ -39,6 +41,7 @@
     "three": ">=0.160.0"
   },
   "devDependencies": {
+    "@types/opentype.js": "^1.3.8",
     "@types/three": "^0.187.0",
     "happy-dom": "^21.0.4",
     "three": "^0.187.0",

@@ -18,6 +18,11 @@ import {
   type GltfAssetUrlMap,
 } from "./gltf.js";
 import { TextureRuntime, withTextureLookup } from "./textures.js";
+import {
+  defaultFontReady,
+  ensureDefaultFont,
+  syncDocumentFonts,
+} from "./fontOutlines.js";
 import type {
   EvaluationResult,
   GeometryInstruction,
@@ -74,6 +79,8 @@ export class Svg3dxViewer {
   private progressive: ProgressiveBindState | null = null;
   /** Flattened nested `<s3dx:svg3dx>` results from the last EvaluationResult. */
   private nestedByKey: Record<string, EvaluationResult> = {};
+  /** False when progressive batches meshed text before fonts were ready. */
+  private fontsReadyForBind = false;
 
   constructor(scene?: THREE.Scene) {
     this.scene = scene ?? new THREE.Scene();
@@ -123,6 +130,7 @@ export class Svg3dxViewer {
     modeOverride?: string
   ): void {
     this.clear();
+    this.fontsReadyForBind = defaultFontReady();
     this.textures.syncFromDescs(meta.textures);
     for (const w of meta.warnings ?? []) {
       console.warn("[svg3dx-viewer]", w);
@@ -271,6 +279,28 @@ export class Svg3dxViewer {
 
     this.textures.setDocumentContext({ documentBaseUrl, assetUrls });
 
+    const fontResult = result ?? undefined;
+    await syncDocumentFonts(
+      fontResult?.fonts,
+      documentBaseUrl,
+      assetUrls as Record<string, string> | undefined
+    );
+
+    if (
+      result &&
+      !this.fontsReadyForBind &&
+      evaluationHasText(result)
+    ) {
+      await this.fromResult(
+        result,
+        modeOverride,
+        svgText,
+        documentBaseUrl,
+        assetUrls
+      );
+      return;
+    }
+
     // Image maps start loading in syncFromDescs; wait before rebinding so
     // solid meshes don't stay at fill×material.color (often pure white).
     await this.textures.ensureAll();
@@ -325,7 +355,13 @@ export class Svg3dxViewer {
     documentBaseUrl?: string,
     assetUrls?: GltfAssetUrlMap
   ): Promise<void> {
+    await syncDocumentFonts(
+      result.fonts,
+      documentBaseUrl,
+      assetUrls as Record<string, string> | undefined
+    );
     this.beginProgressiveBind(result, modeOverride);
+    this.fontsReadyForBind = true;
     this.adoptNestedMap(result);
     this.appendInstructions(result.instructions);
     // Nested already adopted — skip the nested-rebuild branch in finish.
@@ -787,6 +823,63 @@ function expandVisibleBounds(box: THREE.Box3, object: THREE.Object3D): void {
   for (const child of object.children) expandVisibleBounds(box, child);
 }
 
+function evaluationHasText(result: EvaluationResult): boolean {
+  const walk = (insts: GeometryInstruction[]): boolean => {
+    for (const inst of insts) {
+      if (inst.type === "primitive") {
+        if (inst.kind === "text") return true;
+        if (inst.kind === "section" && sectionHasText(inst.params)) return true;
+        if (
+          (inst.kind === "extrude" ||
+            inst.kind === "revolve" ||
+            inst.kind === "sweep") &&
+          sectionHasText(
+            inst.params && typeof inst.params === "object"
+              ? (inst.params as { section?: unknown }).section
+              : undefined
+          )
+        ) {
+          return true;
+        }
+        if (inst.kind === "loft") {
+          const sections = (inst.params as { sections?: unknown } | undefined)
+            ?.sections;
+          if (Array.isArray(sections) && sections.some((s) => sectionHasText(s))) {
+            return true;
+          }
+        }
+      } else if (inst.type === "group" && Array.isArray(inst.children)) {
+        if (walk(inst.children)) return true;
+      } else if (inst.type === "bool_op" && Array.isArray(inst.operands)) {
+        if (walk(inst.operands)) return true;
+      }
+    }
+    return false;
+  };
+  if (walk(result.instructions)) return true;
+  if (result.nested) {
+    for (const nested of Object.values(result.nested)) {
+      if (evaluationHasText(nested)) return true;
+    }
+  }
+  return false;
+}
+
+function sectionHasText(section: unknown): boolean {
+  if (!section || typeof section !== "object" || Array.isArray(section)) {
+    return false;
+  }
+  const shapes = (section as { shapes?: unknown }).shapes;
+  if (!Array.isArray(shapes)) return false;
+  return shapes.some(
+    (s) =>
+      s &&
+      typeof s === "object" &&
+      !Array.isArray(s) &&
+      (s as { tag?: unknown }).tag === "text"
+  );
+}
+
 function underGltfInstance(obj: THREE.Object3D): boolean {
   let p: THREE.Object3D | null = obj;
   while (p) {
@@ -817,6 +910,8 @@ function disposeObject(obj: THREE.Object3D): void {
         // Document textures live in TextureRuntime's shared cache — never
         // dispose maps here (incremental updates would free still-referenced
         // DataTextures). Material.dispose() does not free textures.
+        const map = (item as THREE.MeshBasicMaterial).map;
+        if (map?.userData?.svg3dxOwnedTexture) map.dispose();
         item.dispose();
       }
     }
