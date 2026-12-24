@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Glyph outline rings are marked as sampled curves so loft does not densify every chord
 - Nonzero glyph fill keeps solid islands inside holes, so characters such as 回, 日, and 国 retain their inner strokes
 - SVG `<text>` whose characters are missing from the bundled Helvetiker outlines (including CJK) now draws with a system-font canvas label in the 3D view instead of `?` placeholders
+- Font file loading uses non-literal Node imports so hosts that typecheck viewer sources do not need `@types/node`
 
 ## [0.2.25] - 2026-12-22
 

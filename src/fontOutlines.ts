@@ -55,12 +55,68 @@ function parseFace(family: string, bytes: ArrayBuffer): LoadedFace | null {
   }
 }
 
+type NodeProcess = {
+  cwd?: () => string;
+  versions?: { node?: string };
+};
+
+type NodeFs = {
+  existsSync(path: string): boolean;
+  readFileSync(path: string): {
+    buffer: ArrayBufferLike;
+    byteOffset: number;
+    byteLength: number;
+  };
+};
+
+type NodePath = {
+  join(...parts: string[]): string;
+};
+
+type NodeUrl = {
+  fileURLToPath(url: string | URL): string;
+};
+
+function nodeProcess(): NodeProcess | undefined {
+  return (globalThis as { process?: NodeProcess }).process;
+}
+
+function isNodeRuntime(): boolean {
+  return typeof nodeProcess()?.versions?.node === "string";
+}
+
+/**
+ * Non-literal specifier so browser TypeScript (Studio) can compile this file
+ * without `@types/node`. Node/vitest still reads the OTF from disk.
+ */
+async function importNodeModule<T>(specifier: string): Promise<T> {
+  return (await import(/* @vite-ignore */ specifier)) as T;
+}
+
+function bytesFromFile(buf: {
+  buffer: ArrayBufferLike;
+  byteOffset: number;
+  byteLength: number;
+}): ArrayBuffer {
+  return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+}
+
 async function readNodeFile(path: string): Promise<ArrayBuffer | null> {
+  if (!isNodeRuntime()) return null;
   try {
-    const fs = await import("node:fs");
+    const fs = await importNodeModule<NodeFs>("node:fs");
     if (!fs.existsSync(path)) return null;
-    const buf = fs.readFileSync(path);
-    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    return bytesFromFile(fs.readFileSync(path));
+  } catch {
+    return null;
+  }
+}
+
+async function fileUrlToPath(url: string | URL): Promise<string | null> {
+  if (!isNodeRuntime()) return null;
+  try {
+    const { fileURLToPath } = await importNodeModule<NodeUrl>("node:url");
+    return fileURLToPath(url);
   } catch {
     return null;
   }
@@ -71,14 +127,17 @@ async function readDefaultBytes(): Promise<ArrayBuffer | null> {
   try {
     const url = new URL("./assets/fonts/NotoSansSC-Regular.otf", import.meta.url);
     if (url.protocol === "file:") {
-      const { fileURLToPath } = await import("node:url");
-      const fromUrl = await readNodeFile(fileURLToPath(url));
-      if (fromUrl) return fromUrl;
+      const filePath = await fileUrlToPath(url);
+      if (filePath) {
+        const fromUrl = await readNodeFile(filePath);
+        if (fromUrl) return fromUrl;
+      }
     }
-    if (typeof process !== "undefined" && process.cwd) {
-      const path = await import("node:path");
+    const cwd = nodeProcess()?.cwd;
+    if (cwd) {
+      const path = await importNodeModule<NodePath>("node:path");
       const fromCwd = await readNodeFile(
-        path.join(process.cwd(), "src", "assets", "fonts", "NotoSansSC-Regular.otf")
+        path.join(cwd(), "src", "assets", "fonts", "NotoSansSC-Regular.otf")
       );
       if (fromCwd) return fromCwd;
     }
@@ -135,10 +194,9 @@ function resolveFontUrl(
 async function fetchBytes(url: string): Promise<ArrayBuffer | null> {
   try {
     if (url.startsWith("file:")) {
-      const fs = await import("node:fs");
-      const { fileURLToPath } = await import("node:url");
-      const buf = fs.readFileSync(fileURLToPath(url));
-      return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      const filePath = await fileUrlToPath(url);
+      if (!filePath) return null;
+      return await readNodeFile(filePath);
     }
     const res = await fetch(url);
     if (!res.ok) return null;
