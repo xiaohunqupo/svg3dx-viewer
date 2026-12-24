@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.26] - 2026-12-24
+
+Depends on `svg3dx-ffi-wasm@^0.2.16`.
+
 ### Added
 
 - Section SVG `<text>` and positioned `<s3dx:text>` draw glyph faces from OTF/TTF outlines; document `<s3dx:font>` files load asynchronously, with host default Noto Sans SC when the requested family or glyph is missing
@@ -20,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `<s3dx:text>` ignores `opacity`; glyph alpha is `fill` A times material color A
 - Section SVG `<text>` and `<s3dx:text>` honor `dominant-baseline` together with `text-anchor` when placing `(x, y)`
 - Paper SVG `<text>` honors `dominant-baseline` when placing the label on `y`
+- Require `svg3dx-ffi-wasm@^0.2.16` (core 0.2.16: section text, `<s3dx:text>`, `<s3dx:font>`)
 
 ### Fixed
 
@@ -372,6 +377,7 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.26]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.25...v0.2.26
 [0.2.25]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.24...v0.2.25
 [0.2.24]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.23...v0.2.24
 [0.2.23]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.22...v0.2.23
