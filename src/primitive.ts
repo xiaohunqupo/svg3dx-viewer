@@ -36,6 +36,7 @@ import {
   SVG3DX_CONSTRUCT_LIVE,
   type ConstructLiveData,
 } from "./liveConstruct.js";
+import { buildDimensionObject, buildLabelObject } from "./annotations.js";
 
 let warnedInstancePlaceholder = false;
 let warnedMissingNested = false;
@@ -791,6 +792,22 @@ export function buildPrimitive(
         params as Value,
         transform,
         mode,
+        styles,
+        library
+      );
+    }
+    case "label": {
+      return buildLabelObject(
+        params as Record<string, Value>,
+        transform,
+        styles,
+        library
+      );
+    }
+    case "dimension": {
+      return buildDimensionObject(
+        params as Record<string, Value>,
+        transform,
         styles,
         library
       );

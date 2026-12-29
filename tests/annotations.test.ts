@@ -1,0 +1,329 @@
+import { describe, expect, it } from "vitest";
+import * as THREE from "three";
+import { buildPrimitive } from "../src/primitive.js";
+import {
+  AnnotationOverlay,
+  applyAnnotationVisibility,
+  SVG3DX_ANNOTATION,
+  SVG3DX_PLATE,
+} from "../src/annotations.js";
+
+const identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+
+function plates(obj: THREE.Object3D): string[] {
+  const out: string[] = [];
+  obj.traverse((c) => {
+    const plate = c.userData?.[SVG3DX_PLATE] as { text?: string } | undefined;
+    if (plate?.text) out.push(plate.text);
+  });
+  return out;
+}
+
+function lineCount(obj: THREE.Object3D): number {
+  let n = 0;
+  obj.traverse((c) => {
+    if ((c as THREE.Line).isLine) n += 1;
+  });
+  return n;
+}
+
+describe("annotation primitives", () => {
+  it("draws a leader label with terminator and plate", () => {
+    const obj = buildPrimitive(
+      "label",
+      {
+        tag: "N1",
+        text: "进气口",
+        from: [0, 0, 30],
+        terminator: "arrow",
+      },
+      identity,
+      "solid"
+    );
+    expect(obj).not.toBeNull();
+    expect(obj!.userData[SVG3DX_ANNOTATION]).toBe("label");
+    expect(lineCount(obj!)).toBeGreaterThan(1);
+    expect(plates(obj!)).toContain("进气口");
+  });
+
+  it("keeps leader from on the feature and places the plate by transform", () => {
+    const obj = buildPrimitive(
+      "label",
+      {
+        tag: "N1",
+        text: "进气口",
+        from: [0, 0, 30],
+        terminator: "arrow",
+      },
+      [1, 0, 0, 0, 1, 0, 0, 0, 1, 20, 0, 40],
+      "solid"
+    )!;
+    obj.updateMatrixWorld(true);
+    const plate = new THREE.Vector3();
+    obj.traverse((child) => {
+      if (child.userData?.[SVG3DX_PLATE]) child.getWorldPosition(plate);
+    });
+    expect(plate.x).toBeCloseTo(20);
+    expect(plate.y).toBeCloseTo(0);
+    expect(plate.z).toBeCloseTo(40);
+
+    let hitFrom = false;
+    let hitPlate = false;
+    obj.traverse((child) => {
+      const line = child as THREE.Line;
+      if (!line.isLine) return;
+      const pos = line.geometry.getAttribute("position");
+      for (let i = 0; i < pos.count; i++) {
+        const p = new THREE.Vector3().fromBufferAttribute(pos, i);
+        child.localToWorld(p);
+        if (p.distanceTo(new THREE.Vector3(0, 0, 30)) < 1e-5) hitFrom = true;
+        if (p.distanceTo(new THREE.Vector3(20, 0, 40)) < 1e-5) hitPlate = true;
+      }
+    });
+    expect(hitFrom).toBe(true);
+    expect(hitPlate).toBe(true);
+  });
+
+  it("updates linear dimension geometry when endpoints change", () => {
+    const a = buildPrimitive(
+      "dimension",
+      {
+        form: "linear",
+        tag: "L",
+        from: [0, 0, 0],
+        to: [0, 0, 120],
+        offset: [20, 0, 0],
+        text: "120",
+      },
+      identity,
+      "solid"
+    )!;
+    let tag = "";
+    a.traverse((child) => {
+      const plate = child.userData?.[SVG3DX_PLATE] as { tag?: string } | undefined;
+      if (plate?.tag) tag = plate.tag;
+    });
+    expect(tag).toBe("L");
+    const b = buildPrimitive(
+      "dimension",
+      { form: "linear", from: [0, 0, 0], to: [0, 0, 180], offset: [20, 0, 0], text: "180" },
+      identity,
+      "solid"
+    )!;
+    const boxA = new THREE.Box3().setFromObject(a);
+    const boxB = new THREE.Box3().setFromObject(b);
+    expect(boxB.max.z).toBeGreaterThan(boxA.max.z + 40);
+    expect(plates(b)).toContain("180");
+  });
+
+  it("draws diameter, radius, angle, and arc forms", () => {
+    const forms = [
+      buildPrimitive(
+        "dimension",
+        { form: "diameter", from: [-40, 0, 0], to: [40, 0, 0], text: "Ø 80" },
+        identity,
+        "solid"
+      ),
+      buildPrimitive(
+        "dimension",
+        { form: "radius", center: [0, 0, 0], to: [36, 0, 0], text: "R 36" },
+        identity,
+        "solid"
+      ),
+      buildPrimitive(
+        "dimension",
+        {
+          form: "angle",
+          center: [0, 0, 0],
+          from: [36, 0, 0],
+          to: [0, 36, 0],
+          radius: 22,
+          text: "90°",
+        },
+        identity,
+        "solid"
+      ),
+      buildPrimitive(
+        "dimension",
+        {
+          form: "arc",
+          center: [0, 0, 0],
+          from: [36, 0, 0],
+          to: [0, 36, 0],
+          radius: 48,
+          text: "⌒ 56.5",
+        },
+        identity,
+        "solid"
+      ),
+    ];
+    for (const obj of forms) {
+      expect(obj).not.toBeNull();
+      expect(lineCount(obj!)).toBeGreaterThan(2);
+    }
+    expect(plates(forms[0]!)).toContain("Ø 80");
+    expect(plates(forms[3]!)).toContain("⌒ 56.5");
+  });
+
+  it("keeps a small angle plate off the vertex", () => {
+    const obj = buildPrimitive(
+      "dimension",
+      {
+        form: "angle",
+        center: [0, 0, 0],
+        from: [14, 0, 0],
+        to: [0, 14, 0],
+        radius: 14,
+        text: "90°",
+      },
+      identity,
+      "solid"
+    )!;
+    const plate = new THREE.Vector3();
+    obj.traverse((child) => {
+      if (child.userData?.[SVG3DX_PLATE]) plate.copy(child.position);
+    });
+    expect(plate.length()).toBeGreaterThan(4);
+    expect(plate.length()).toBeCloseTo(14, 5);
+  });
+
+  it("keeps an arc plate on the dimension arc", () => {
+    const obj = buildPrimitive(
+      "dimension",
+      {
+        form: "arc",
+        center: [0, 0, 0],
+        from: [36, 0, 0],
+        to: [0, 36, 0],
+        radius: 74,
+        text: "⌒ 56.55",
+      },
+      identity,
+      "solid"
+    )!;
+    const plate = new THREE.Vector3();
+    obj.traverse((child) => {
+      if (child.userData?.[SVG3DX_PLATE]) plate.copy(child.position);
+    });
+    expect(plate.length()).toBeCloseTo(74, 4);
+  });
+
+  it("shifts a radius line by offset and keeps annotation lines unoccluded", () => {
+    const plain = buildPrimitive(
+      "dimension",
+      { form: "radius", center: [0, 0, 0], to: [36, 0, 0], text: "R 36" },
+      identity,
+      "solid"
+    )!;
+    const shifted = buildPrimitive(
+      "dimension",
+      {
+        form: "radius",
+        center: [0, 0, 0],
+        to: [36, 0, 0],
+        offset: [0, 12, 0],
+        text: "R 36",
+      },
+      identity,
+      "solid"
+    )!;
+    const boxA = new THREE.Box3().setFromObject(plain);
+    const boxB = new THREE.Box3().setFromObject(shifted);
+    expect(boxB.max.y).toBeGreaterThan(boxA.max.y + 8);
+    let depthOff = false;
+    shifted.traverse((obj) => {
+      const line = obj as THREE.Line;
+      if (!line.isLine) return;
+      const mat = line.material as THREE.LineBasicMaterial;
+      if (mat.depthTest === false) depthOff = true;
+    });
+    expect(depthOff).toBe(true);
+  });
+
+  it("hides label and dimension layers independently", () => {
+    const root = new THREE.Group();
+    root.add(
+      buildPrimitive(
+        "label",
+        { tag: "N1", text: "进气口" },
+        identity,
+        "solid"
+      )!
+    );
+    root.add(
+      buildPrimitive(
+        "dimension",
+        { form: "linear", from: [0, 0, 0], to: [10, 0, 0], text: "10" },
+        identity,
+        "solid"
+      )!
+    );
+    applyAnnotationVisibility(root, false, true);
+    const labels: THREE.Object3D[] = [];
+    const dims: THREE.Object3D[] = [];
+    root.traverse((o) => {
+      if (o.userData[SVG3DX_ANNOTATION] === "label") labels.push(o);
+      if (o.userData[SVG3DX_ANNOTATION] === "dimension") dims.push(o);
+    });
+    expect(labels[0]!.visible).toBe(false);
+    expect(dims[0]!.visible).toBe(true);
+    applyAnnotationVisibility(root, true, false);
+    expect(labels[0]!.visible).toBe(true);
+    expect(dims[0]!.visible).toBe(false);
+  });
+
+  it("marks a dimension badge driven only when it names a live parameter", () => {
+    const root = new THREE.Group();
+    root.add(
+      buildPrimitive(
+        "dimension",
+        {
+          form: "linear",
+          tag: "L",
+          from: [0, 0, 0],
+          to: [0, 0, 120],
+          text: "120",
+        },
+        identity,
+        "solid"
+      )!
+    );
+    root.add(
+      buildPrimitive(
+        "dimension",
+        {
+          form: "arc",
+          tag: "arc",
+          center: [0, 0, 0],
+          from: [36, 0, 0],
+          to: [0, 36, 0],
+          radius: 48,
+          text: "56.55",
+        },
+        identity,
+        "solid"
+      )!
+    );
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const overlay = new AnnotationOverlay(host);
+    const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
+    camera.position.set(0, -200, 80);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld(true);
+    overlay.sync(root, camera, 400, 400, { L: 120, R: 36, sweep: 90 });
+    const badges = [...host.querySelectorAll(".svg3dx-label-badge")].map((el) => ({
+      text: el.textContent,
+      driven: el.classList.contains("is-driven"),
+      param: (el as HTMLElement).dataset.param ?? "",
+    }));
+    overlay.dispose();
+    host.remove();
+    expect(badges).toEqual(
+      expect.arrayContaining([
+        { text: "L", driven: true, param: "L" },
+        { text: "arc", driven: false, param: "" },
+      ])
+    );
+  });
+});

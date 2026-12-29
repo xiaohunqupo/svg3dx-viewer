@@ -33,6 +33,21 @@ import { ParamPanel } from "./ParamPanel.js";
 import { ModelBar } from "./ModelBar.js";
 import { ParamsBar, type ParamRowState } from "./ParamsBar.js";
 import { DisplayModeBar, type DisplayModeState } from "./DisplayModeBar.js";
+import { AnnotationBar } from "./AnnotationBar.js";
+import {
+  AnnotationOverlay,
+  applyAnnotationVisibility,
+  evaluationHasAnnotation,
+  SVG3DX_ANNOTATION_VALUE,
+  type AnnotationValueDetail,
+} from "./annotations.js";
+import {
+  currentParamNumber,
+  dimensionDriveParam,
+  formatParamNumber,
+  parseDimensionMeasure,
+  scaledParamValue,
+} from "./dimensionParam.js";
 import { GltfChromeBar } from "./GltfChromeBar.js";
 import {
   SettingsBar,
@@ -310,6 +325,7 @@ export class EmbedViewer {
   readonly modelBar: ModelBar | null;
   readonly paramsBar: ParamsBar | null;
   readonly displayModeBar: DisplayModeBar | null;
+  readonly annotationBar: AnnotationBar | null;
   readonly gltfChromeBar: GltfChromeBar | null;
   readonly settingsBar: SettingsBar | null;
   /** Whether the top-right ViewHelper gizmo is shown. */
@@ -320,6 +336,14 @@ export class EmbedViewer {
   planeHelperVisible: boolean;
   /** Whether first-person / control key legends are shown when walking. */
   operationHintsVisible: boolean;
+  /**
+   * Authored label / dimension under the pointer, or null when the click
+   * should fall through to the model. Plates do not capture wheel or orbit.
+   */
+  annotationHitPath(clientX: number, clientY: number): string | null {
+    return this.annotationOverlay?.hitPath(clientX, clientY) ?? null;
+  }
+
   /** True while hold-RMB first-person walk is active. */
   get firstPersonActive(): boolean {
     return !!this.firstPerson?.active;
@@ -528,6 +552,9 @@ export class EmbedViewer {
    * edges do not pick them up, but still get RT MSAA + linear blending.
    */
   private overlayScenes: THREE.Scene[] = [];
+  private annotationOverlay: AnnotationOverlay | null = null;
+  private labelsVisible = true;
+  private dimensionsVisible = true;
 
   constructor(container: HTMLElement, options: CreateViewerOptions = {}) {
     this.container = container;
@@ -1072,6 +1099,27 @@ export class EmbedViewer {
         })
       : null;
     this.paramsBar?.setVisible(showParamsBar);
+
+    this.annotationBar = new AnnotationBar(this.leftChrome!, {
+      locale: this.locale,
+      onChange: (state) => {
+        this.labelsVisible = state.labels;
+        this.dimensionsVisible = state.dimensions;
+        applyAnnotationVisibility(
+          this.viewer.root,
+          this.labelsVisible,
+          this.dimensionsVisible
+        );
+        this.invalidate();
+      },
+    });
+    this.annotationOverlay = new AnnotationOverlay(this.canvasWrap, () =>
+      this.invalidate()
+    );
+    this.canvasWrap.addEventListener(SVG3DX_ANNOTATION_VALUE, (event) => {
+      const detail = (event as CustomEvent<AnnotationValueDetail>).detail;
+      if (detail) void this.applyDimensionValue(detail);
+    });
 
     const ro = new ResizeObserver(() => this.scheduleResize());
     ro.observe(this.canvasWrap);
@@ -1899,6 +1947,27 @@ export class EmbedViewer {
    * the value equals the `:root` seed — and pauses playback if that key is
    * animation-driven so the scene visibly stops.
    */
+  private async applyDimensionValue(detail: AnnotationValueDetail): Promise<void> {
+    const params = this.getParams();
+    const name = dimensionDriveParam(detail.tag, params);
+    if (!name) {
+      this.invalidate();
+      return;
+    }
+    const oldParam = currentParamNumber(params, name);
+    const oldMeasure = parseDimensionMeasure(detail.text);
+    if (oldParam === null || oldMeasure === null) {
+      this.invalidate();
+      return;
+    }
+    const next = scaledParamValue(oldParam, oldMeasure, detail.value);
+    if (next === null) {
+      this.invalidate();
+      return;
+    }
+    await this.pinParam(name, Number(formatParamNumber(next)));
+  }
+
   async pinParam(
     name: string,
     value: string | number | boolean
@@ -2245,6 +2314,7 @@ export class EmbedViewer {
   setLocale(locale: ViewerLocale): void {
     this.locale = locale;
     this.displayModeBar?.setLocale(locale);
+    this.annotationBar?.setLocale(locale);
     this.gltfChromeBar?.setLocale(locale);
     this.modelBar?.setLocale(locale);
     this.paramsBar?.setLocale(locale);
@@ -2713,6 +2783,7 @@ export class EmbedViewer {
     } else {
       this.progressiveCamTrack = false;
     }
+    this.syncAnnotationChrome(this.lastResult);
     this.onResult?.(result);
     this.invalidate();
     if (!showProgress) {
@@ -3258,10 +3329,23 @@ export class EmbedViewer {
     if (hideDocChrome) {
       this.syncModelBar(result);
       this.paramPanel?.setParams({}, []);
+      this.annotationBar?.setPresence(false, false);
       return;
     }
     this.syncParamsUi(result);
     this.syncModelBar(result);
+    this.syncAnnotationChrome(result);
+  }
+
+  private syncAnnotationChrome(result: EvaluationResult | null): void {
+    const hasLabels = !!result && evaluationHasAnnotation(result, "label");
+    const hasDims = !!result && evaluationHasAnnotation(result, "dimension");
+    this.annotationBar?.setPresence(hasLabels, hasDims);
+    applyAnnotationVisibility(
+      this.viewer.root,
+      this.labelsVisible,
+      this.dimensionsVisible
+    );
   }
 
   /** Browser-native SVG pane for plain documents (内核 mode). */
@@ -3407,6 +3491,15 @@ export class EmbedViewer {
         (performance.now() % 100000) * 0.001;
     }
     this.composer.render();
+    const plateW = el.clientWidth || 1;
+    const plateH = el.clientHeight || 1;
+    this.annotationOverlay?.sync(
+      this.scene,
+      this.camera,
+      plateW,
+      plateH,
+      this.getParams()
+    );
   }
 
   /**
@@ -3719,6 +3812,8 @@ export class EmbedViewer {
     ro?.disconnect();
     this.settingsBar?.dispose();
     this.displayModeBar?.dispose();
+    this.annotationBar?.dispose();
+    this.annotationOverlay?.dispose();
     this.gltfChromeBar?.dispose();
     this.paramsBar?.dispose();
     this.modelBar?.dispose();

@@ -1,0 +1,930 @@
+import * as THREE from "three";
+import type { EvaluationResult, GeometryInstruction, Value } from "./types.js";
+import {
+  type MaterialLibrary,
+  resolveAppearance,
+  toThreeLineMaterial,
+} from "./materials.js";
+import {
+  dimensionDriveParam,
+  parseDimensionMeasure,
+  splitDimensionCaption,
+} from "./dimensionParam.js";
+import type { ParamMap } from "./wasm.js";
+import { getPickData, pickPathFromObject } from "./pick.js";
+import { mat4x3ToMatrix4 } from "./transform.js";
+
+export const SVG3DX_ANNOTATION = "svg3dxAnnotation";
+export const SVG3DX_PLATE = "svg3dxPlate";
+export const SVG3DX_ARROW = "svg3dxArrow";
+export const SVG3DX_ANNOTATION_PICK = "svg3dx-annotation-pick";
+export const SVG3DX_ANNOTATION_DRAG = "svg3dx-annotation-drag";
+export const SVG3DX_ANNOTATION_VALUE = "svg3dx-annotation-value";
+
+export interface AnnotationPickDetail {
+  path: string;
+}
+
+export interface AnnotationDragDetail {
+  path: string;
+  transform?: string;
+  offset?: string;
+}
+
+export interface AnnotationValueDetail {
+  path: string;
+  tag: string;
+  text: string;
+  value: number;
+}
+
+export type AnnotationKind = "label" | "dimension";
+
+export interface AnnotationPlate {
+  kind: AnnotationKind;
+  tag: string;
+  text: string;
+  color: string;
+}
+
+function num(v: Value | undefined, fallback = 0): number {
+  return typeof v === "number" ? v : fallback;
+}
+
+function str(v: Value | undefined): string {
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  return "";
+}
+
+function bool(v: Value | undefined): boolean {
+  return v === true || v === 1 || v === "true";
+}
+
+function point(v: Value | undefined): THREE.Vector3 | null {
+  if (Array.isArray(v) && v.length >= 2) {
+    return new THREE.Vector3(Number(v[0]), Number(v[1]), Number(v[2] ?? 0));
+  }
+  if (typeof v === "string") {
+    const nums = v.trim().split(/[\s,]+/).map(Number);
+    if (nums.length >= 2 && nums.every(Number.isFinite)) {
+      return new THREE.Vector3(nums[0]!, nums[1]!, nums[2] ?? 0);
+    }
+  }
+  return null;
+}
+
+function colorCss(styles: Record<string, Value>, library: MaterialLibrary): string {
+  const [r, g, b] = annotationRgb(styles, library);
+  const to = (c: number) =>
+    Math.round(Math.min(1, Math.max(0, c)) * 255)
+      .toString(16)
+      .padStart(2, "0");
+  return `#${to(r)}${to(g)}${to(b)}`;
+}
+
+function annotationRgb(
+  styles: Record<string, Value>,
+  library: MaterialLibrary
+): [number, number, number] {
+  const appearance = resolveAppearance(styles, library);
+  const [r, g, b] = appearance.color;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  if (lum > 0.55) return [0.1, 0.28, 0.48];
+  return [r, g, b];
+}
+
+function annotationMaterial(
+  styles: Record<string, Value>,
+  library: MaterialLibrary
+): THREE.LineBasicMaterial {
+  const appearance = resolveAppearance(styles, library);
+  const material = toThreeLineMaterial(appearance);
+  const [r, g, b] = annotationRgb(styles, library);
+  material.color.setRGB(r, g, b);
+  material.depthTest = false;
+  material.depthWrite = false;
+  return material;
+}
+
+function lineFromPoints(
+  pts: THREE.Vector3[],
+  material: THREE.LineBasicMaterial
+): THREE.Line {
+  const geom = new THREE.BufferGeometry().setFromPoints(pts);
+  const line = new THREE.Line(geom, material);
+  line.renderOrder = 8;
+  return line;
+}
+
+function addArrow(
+  group: THREE.Group,
+  tip: THREE.Vector3,
+  dir: THREE.Vector3,
+  planeN: THREE.Vector3,
+  size: number,
+  material: THREE.LineBasicMaterial
+): void {
+  const arrow = new THREE.Group();
+  arrow.userData[SVG3DX_ARROW] = {
+    tip: tip.toArray(),
+    dir: dir.clone().normalize().toArray(),
+    size,
+  };
+  writeArrowLines(arrow, planeN, material);
+  group.add(arrow);
+}
+
+function writeArrowLines(
+  arrow: THREE.Group,
+  planeN: THREE.Vector3,
+  material: THREE.LineBasicMaterial
+): void {
+  const data = arrow.userData[SVG3DX_ARROW] as {
+    tip: number[];
+    dir: number[];
+    size: number;
+  };
+  const tip = new THREE.Vector3().fromArray(data.tip);
+  const d = new THREE.Vector3().fromArray(data.dir).normalize();
+  const side = new THREE.Vector3().crossVectors(planeN, d);
+  if (side.lengthSq() < 1e-12) side.set(0, 0, 1).cross(d);
+  if (side.lengthSq() < 1e-12) side.set(0, 1, 0).cross(d);
+  side.normalize().multiplyScalar(data.size * 0.35);
+  const base = tip.clone().sub(d.clone().multiplyScalar(data.size));
+  while (arrow.children.length) {
+    const child = arrow.children[0]!;
+    arrow.remove(child);
+    const line = child as THREE.Line;
+    line.geometry?.dispose();
+  }
+  arrow.add(lineFromPoints([tip, base.clone().add(side)], material));
+  arrow.add(lineFromPoints([tip, base.clone().sub(side)], material));
+}
+
+export function orientAnnotationArrows(
+  root: THREE.Object3D,
+  camera: THREE.Camera
+): void {
+  const view = new THREE.Vector3();
+  camera.getWorldDirection(view);
+  root.traverse((obj) => {
+    if (!obj.userData?.[SVG3DX_ARROW]) return;
+    const line = obj.children.find((c) => (c as THREE.Line).isLine) as
+      | THREE.Line
+      | undefined;
+    const material = (line?.material as THREE.LineBasicMaterial) ?? null;
+    if (!material) return;
+    writeArrowLines(obj as THREE.Group, view, material);
+  });
+}
+
+function planeNormal(a: THREE.Vector3, b: THREE.Vector3): THREE.Vector3 {
+  const n = new THREE.Vector3().crossVectors(a, b);
+  if (n.lengthSq() < 1e-12) {
+    n.set(0, 0, 1);
+    if (Math.abs(a.z) > 0.9 * a.length()) n.set(0, 1, 0);
+  }
+  return n.normalize();
+}
+
+function sampleArc(
+  center: THREE.Vector3,
+  from: THREE.Vector3,
+  to: THREE.Vector3,
+  radius: number,
+  major: boolean
+): { pts: THREE.Vector3[]; normal: THREE.Vector3; start: THREE.Vector3; end: THREE.Vector3; sweep: number } | null {
+  const u = from.clone().sub(center);
+  const v = to.clone().sub(center);
+  if (u.lengthSq() < 1e-12 || v.lengthSq() < 1e-12) return null;
+  const n = new THREE.Vector3().crossVectors(u, v);
+  if (n.lengthSq() < 1e-16) return null;
+  n.normalize();
+  const x = u.clone().normalize();
+  const y = new THREE.Vector3().crossVectors(n, x).normalize();
+  let sweep = Math.acos(THREE.MathUtils.clamp(u.clone().normalize().dot(v.clone().normalize()), -1, 1));
+  if (major) sweep = Math.PI * 2 - sweep;
+  const steps = Math.max(8, Math.ceil((sweep / Math.PI) * 24));
+  const pts: THREE.Vector3[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = (sweep * i) / steps;
+    pts.push(
+      center
+        .clone()
+        .addScaledVector(x, Math.cos(t) * radius)
+        .addScaledVector(y, Math.sin(t) * radius)
+    );
+  }
+  return { pts, normal: n, start: pts[0]!, end: pts[pts.length - 1]!, sweep };
+}
+
+function attachPlate(group: THREE.Group, plate: AnnotationPlate, at: THREE.Vector3): void {
+  const anchor = new THREE.Object3D();
+  anchor.position.copy(at);
+  anchor.userData[SVG3DX_PLATE] = plate;
+  anchor.raycast = () => {};
+  group.add(anchor);
+}
+
+const SVG3DX_LEADER = "svg3dxLeader";
+
+function markLeader(obj: THREE.Object3D): void {
+  obj.userData[SVG3DX_LEADER] = true;
+}
+
+function clearLeaders(group: THREE.Group): void {
+  const remove = group.children.filter((child) => child.userData?.[SVG3DX_LEADER]);
+  for (const child of remove) {
+    group.remove(child);
+    child.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      mesh.geometry?.dispose();
+    });
+  }
+}
+
+function labelMaterial(group: THREE.Group): THREE.LineBasicMaterial | null {
+  const stored = group.userData.svg3dxLabelMaterial as
+    | THREE.LineBasicMaterial
+    | undefined;
+  if (stored) return stored;
+  const line = group.children.find((child) => (child as THREE.Line).isLine) as
+    | THREE.Line
+    | undefined;
+  return (line?.material as THREE.LineBasicMaterial) ?? null;
+}
+
+/** `from` / `via` stay in parent space; the plate sits at the transformed origin. */
+export function rebuildLabelLeader(group: THREE.Group, platePos: THREE.Vector3): void {
+  clearLeaders(group);
+  const fromArr = group.userData.svg3dxLabelFrom as number[] | null | undefined;
+  if (!fromArr) return;
+  const from = new THREE.Vector3().fromArray(fromArr);
+  if (from.distanceTo(platePos) <= 1e-8) return;
+  const material = labelMaterial(group);
+  if (!material) return;
+  const viaArr = group.userData.svg3dxLabelVia as number[] | null | undefined;
+  const via = viaArr ? new THREE.Vector3().fromArray(viaArr) : null;
+  const pts = [from];
+  if (
+    via &&
+    via.distanceTo(from) > 1e-8 &&
+    via.distanceTo(platePos) > 1e-8
+  ) {
+    pts.push(via);
+  }
+  pts.push(platePos.clone());
+  const leader = lineFromPoints(pts, material);
+  markLeader(leader);
+  group.add(leader);
+  const incoming = platePos.clone().sub(pts[pts.length - 2]!);
+  if (incoming.lengthSq() > 1e-12) {
+    incoming.normalize();
+    const shelf = lineFromPoints(
+      [platePos.clone(), platePos.clone().addScaledVector(incoming, 8)],
+      material
+    );
+    markLeader(shelf);
+    group.add(shelf);
+  }
+  const term = str(group.userData.svg3dxLabelTerm as Value) || "arrow";
+  const dir = pts[1]!.clone().sub(from);
+  if (term === "arrow" && dir.lengthSq() > 1e-12) {
+    const before = group.children.length;
+    addArrow(
+      group,
+      from,
+      dir.clone().negate(),
+      planeNormal(dir, new THREE.Vector3(0, 0, 1)),
+      6,
+      material
+    );
+    const arrow = group.children[before];
+    if (arrow) markLeader(arrow);
+  } else if (term === "dot") {
+    const dot = new THREE.Mesh(
+      new THREE.SphereGeometry(1.6, 10, 8),
+      new THREE.MeshBasicMaterial({
+        color: material.color,
+        depthTest: false,
+        depthWrite: false,
+      })
+    );
+    dot.position.copy(from);
+    dot.renderOrder = 8;
+    markLeader(dot);
+    group.add(dot);
+  }
+}
+
+export function buildLabelObject(
+  params: Record<string, Value>,
+  transform: number[],
+  styles: Record<string, Value>,
+  library: MaterialLibrary
+): THREE.Object3D | null {
+  const tag = str(params.tag).trim();
+  const text = str(params.text).trim();
+  if (!tag && !text) return null;
+  const material = annotationMaterial(styles, library);
+  const group = new THREE.Group();
+  group.name = "label";
+  group.userData[SVG3DX_ANNOTATION] = "label";
+  group.userData.svg3dxLabelMaterial = material;
+  const plateXf = mat4x3ToMatrix4(transform);
+  const platePos = new THREE.Vector3().setFromMatrixPosition(plateXf);
+  group.userData.svg3dxLabelMatrix = plateXf.clone();
+  const from = point(params.from);
+  const via = point(params.via);
+  group.userData.svg3dxLabelFrom = from ? from.toArray() : null;
+  group.userData.svg3dxLabelVia = via ? via.toArray() : null;
+  group.userData.svg3dxLabelTerm = str(params.terminator) || "arrow";
+  rebuildLabelLeader(group, platePos);
+  attachPlate(
+    group,
+    { kind: "label", tag, text, color: colorCss(styles, library) },
+    platePos
+  );
+  return group;
+}
+
+export function buildDimensionObject(
+  params: Record<string, Value>,
+  transform: number[],
+  styles: Record<string, Value>,
+  library: MaterialLibrary
+): THREE.Object3D | null {
+  const form = str(params.form) || "linear";
+  const material = annotationMaterial(styles, library);
+  const group = new THREE.Group();
+  group.name = "dimension";
+  group.userData[SVG3DX_ANNOTATION] = "dimension";
+  const offset = point(params.offset) ?? new THREE.Vector3();
+  group.userData.svg3dxDimOffset = offset.toArray();
+  const plate: AnnotationPlate = {
+    kind: "dimension",
+    tag: str(params.tag).trim(),
+    text: str(params.text),
+    color: colorCss(styles, library),
+  };
+
+  if (form === "linear" || form === "diameter") {
+    const from = point(params.from);
+    const to = point(params.to);
+    if (!from || !to || from.distanceTo(to) < 1e-8) return null;
+    const a = from.clone().add(offset);
+    const b = to.clone().add(offset);
+    const dir = b.clone().sub(a);
+    const n = planeNormal(dir, offset.lengthSq() > 1e-12 ? offset : new THREE.Vector3(0, 0, 1));
+    const over = offset.lengthSq() > 1e-12 ? offset.clone().normalize().multiplyScalar(4) : new THREE.Vector3();
+    group.add(lineFromPoints([from, a.clone().add(over)], material));
+    group.add(lineFromPoints([to, b.clone().add(over)], material));
+    group.add(lineFromPoints([a, b], material));
+    const size = THREE.MathUtils.clamp(dir.length() * 0.08, 2, 8);
+    addArrow(group, a, dir, n, size, material);
+    addArrow(group, b, dir.clone().negate(), n, size, material);
+    attachPlate(group, plate, a.clone().add(b).multiplyScalar(0.5));
+  } else if (form === "radius") {
+    const center = point(params.center);
+    const to = point(params.to);
+    if (!center || !to || center.distanceTo(to) < 1e-8) return null;
+    const dir = to.clone().sub(center);
+    const a = center.clone().add(offset);
+    const b = to.clone().add(offset);
+    group.add(lineFromPoints([a, b], material));
+    addArrow(group, b, dir, planeNormal(dir, new THREE.Vector3(0, 0, 1)), THREE.MathUtils.clamp(dir.length() * 0.12, 2, 8), material);
+    attachPlate(group, plate, a.clone().add(b).multiplyScalar(0.5));
+  } else if (form === "angle" || form === "arc") {
+    const center = point(params.center);
+    const from = point(params.from);
+    const to = point(params.to);
+    if (!center || !from || !to) return null;
+    const measured = from.distanceTo(center);
+    const radius = num(params.radius, measured);
+    const arc = sampleArc(center, from, to, radius, bool(params.major));
+    if (!arc) return null;
+    if (form === "angle") {
+      group.add(lineFromPoints([center, arc.start], material));
+      group.add(lineFromPoints([center, arc.end], material));
+    } else {
+      group.add(lineFromPoints([from, arc.start], material));
+      group.add(lineFromPoints([to, arc.end], material));
+      if (arc.sweep > Math.PI / 2) {
+        const mid = arc.pts[Math.floor(arc.pts.length / 2)]!;
+        group.add(lineFromPoints([mid, center], material));
+      }
+    }
+    group.add(lineFromPoints(arc.pts, material));
+    const startDir = arc.pts[1]!.clone().sub(arc.start);
+    const endDir = arc.pts[arc.pts.length - 2]!.clone().sub(arc.end);
+    const size = THREE.MathUtils.clamp(radius * 0.12, 2, 8);
+    addArrow(group, arc.start, startDir.clone().negate(), arc.normal, size, material);
+    addArrow(group, arc.end, endDir.clone().negate(), arc.normal, size, material);
+    const mid = arc.pts[Math.floor(arc.pts.length / 2)]!;
+    attachPlate(group, plate, mid);
+  } else {
+    return null;
+  }
+
+  group.applyMatrix4(mat4x3ToMatrix4(transform));
+  return group;
+}
+
+export function evaluationHasAnnotation(
+  result: EvaluationResult,
+  kind?: AnnotationKind
+): boolean {
+  const walk = (insts: GeometryInstruction[]): boolean => {
+    for (const inst of insts) {
+      if (inst.type === "primitive") {
+        if (inst.kind === "label" && kind !== "dimension") return true;
+        if (inst.kind === "dimension" && kind !== "label") return true;
+      } else if (inst.type === "group" && Array.isArray(inst.children)) {
+        if (walk(inst.children)) return true;
+      } else if (inst.type === "bool_op" && Array.isArray(inst.operands)) {
+        if (walk(inst.operands)) return true;
+      }
+    }
+    return false;
+  };
+  if (walk(result.instructions)) return true;
+  if (result.nested) {
+    for (const nested of Object.values(result.nested)) {
+      if (evaluationHasAnnotation(nested, kind)) return true;
+    }
+  }
+  return false;
+}
+
+export function applyAnnotationVisibility(
+  root: THREE.Object3D,
+  labels: boolean,
+  dimensions: boolean
+): void {
+  root.traverse((obj) => {
+    const kind = obj.userData?.[SVG3DX_ANNOTATION] as AnnotationKind | undefined;
+    if (kind === "label") obj.visible = labels;
+    if (kind === "dimension") obj.visible = dimensions;
+  });
+}
+
+function annotationRoot(obj: THREE.Object3D): THREE.Object3D {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if (cur.userData?.[SVG3DX_ANNOTATION]) return cur;
+    cur = cur.parent;
+  }
+  return obj;
+}
+
+/** Prefer the defs path so Studio can edit the authored label / dimension. */
+function annotationEditPath(obj: THREE.Object3D): string | null {
+  const data = getPickData(annotationRoot(obj));
+  if (data?.defsPath) return data.defsPath;
+  return pickPathFromObject(annotationRoot(obj));
+}
+
+function matrixToS3dx(m: THREE.Matrix4): string {
+  const e = m.elements;
+  const n = (i: number) => {
+    const v = e[i] ?? 0;
+    return Math.abs(v) < 1e-9 ? "0" : String(Math.round(v * 1e6) / 1e6);
+  };
+  return `${n(0)} ${n(1)} ${n(2)} ${n(4)} ${n(5)} ${n(6)} ${n(8)} ${n(9)} ${n(10)} ${n(12)} ${n(13)} ${n(14)}`;
+}
+
+function isWorldHelper(obj: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    const name = cur.name || "";
+    if (
+      name.startsWith("svg3dx-world-") ||
+      (cur as THREE.Object3D & { isSvg3dxPlaneHelper?: boolean }).isSvg3dxPlaneHelper ||
+      cur.type === "AxesHelper"
+    ) {
+      return true;
+    }
+    cur = cur.parent;
+  }
+  return false;
+}
+
+function occluded(
+  root: THREE.Object3D,
+  camera: THREE.Camera,
+  world: THREE.Vector3
+): boolean {
+  const raycaster = new THREE.Raycaster();
+  const dir = world.clone().sub(camera.position);
+  const dist = dir.length();
+  if (dist < 1e-6) return false;
+  raycaster.set(camera.position, dir.normalize());
+  raycaster.far = dist - 0.5;
+  const hits = raycaster.intersectObject(root, true);
+  return hits.some((hit) => {
+    if (isWorldHelper(hit.object)) return false;
+    let cur: THREE.Object3D | null = hit.object;
+    while (cur) {
+      if (cur.userData?.[SVG3DX_ANNOTATION]) return false;
+      cur = cur.parent;
+    }
+    return hit.object.visible && (hit.object as THREE.Mesh).isMesh;
+  });
+}
+
+export class AnnotationOverlay {
+  readonly el: HTMLElement;
+  private nodes = new Map<THREE.Object3D, HTMLElement>();
+  private readonly world = new THREE.Vector3();
+  private root: THREE.Object3D | null = null;
+  private camera: THREE.Camera | null = null;
+  private canvas: HTMLCanvasElement | null = null;
+  private drag: {
+    obj: THREE.Object3D;
+    node: HTMLElement;
+    x: number;
+    y: number;
+    moved: boolean;
+    origin: THREE.Vector3;
+    offset0: number[];
+    position0: THREE.Vector3;
+  } | null = null;
+  /** Left-click that has not yet become an orbit or a plate drag. */
+  private pendingClick: {
+    obj: THREE.Object3D;
+    node: HTMLElement;
+    x: number;
+    y: number;
+  } | null = null;
+
+  constructor(
+    host: HTMLElement,
+    private readonly onChange?: () => void
+  ) {
+    this.el = document.createElement("div");
+    this.el.className = "svg3dx-annotation-overlay";
+    this.el.style.cssText =
+      "position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:1;";
+    host.appendChild(this.el);
+    this.canvas = host.querySelector("canvas");
+    this.canvas?.addEventListener("pointerdown", this.onCanvasPointerDown, true);
+    this.canvas?.addEventListener("pointermove", this.onCanvasPointerMove);
+    this.canvas?.addEventListener("pointerup", this.onCanvasPointerUp);
+    this.canvas?.addEventListener("dblclick", this.onCanvasDblClick);
+  }
+
+  sync(
+    root: THREE.Object3D,
+    camera: THREE.Camera,
+    width: number,
+    height: number,
+    params: ParamMap = {}
+  ): void {
+    this.root = root;
+    this.camera = camera;
+    orientAnnotationArrows(root, camera);
+    const seen = new Set<THREE.Object3D>();
+    root.updateMatrixWorld(true);
+    root.traverse((obj) => {
+      const plate = obj.userData?.[SVG3DX_PLATE] as AnnotationPlate | undefined;
+      if (!plate) return;
+      let visible = true;
+      let cur: THREE.Object3D | null = obj;
+      while (cur) {
+        if (!cur.visible) {
+          visible = false;
+          break;
+        }
+        cur = cur.parent;
+      }
+      seen.add(obj);
+      let node = this.nodes.get(obj);
+      if (!node) {
+        node = document.createElement("div");
+        node.className =
+          plate.kind === "dimension"
+            ? "svg3dx-dim-plate"
+            : "svg3dx-label-plate";
+        node.style.pointerEvents = "none";
+        this.el.appendChild(node);
+        this.nodes.set(obj, node);
+      }
+      if (node.dataset.editing !== "1") node.style.pointerEvents = "none";
+      node.style.display = visible ? "flex" : "none";
+      if (!visible) return;
+      this.world.setFromMatrixPosition(obj.matrixWorld);
+      const hidden = occluded(root, camera, this.world);
+      this.world.project(camera);
+      const behind = this.world.z > 1;
+      node.style.display = behind ? "none" : "flex";
+      node.style.opacity = hidden ? "0.38" : "1";
+      const x = (this.world.x * 0.5 + 0.5) * width;
+      const y = (-this.world.y * 0.5 + 0.5) * height;
+      const lift = plate.kind === "dimension" ? "-120%" : "-100%";
+      node.style.transform = `translate(-50%, ${lift}) translate(${x}px, ${y}px)`;
+      if (node.dataset.editing === "1") return;
+      node.replaceChildren();
+      if (plate.tag) {
+        const badge = document.createElement("span");
+        badge.className = "svg3dx-label-badge";
+        badge.textContent = plate.tag;
+        if (plate.kind === "dimension") {
+          const driven = dimensionDriveParam(plate.tag, params);
+          badge.classList.toggle("is-driven", driven !== null);
+          if (driven) badge.dataset.param = driven;
+          else delete badge.dataset.param;
+        } else {
+          badge.style.background = plate.color;
+        }
+        node.appendChild(badge);
+      }
+      if (plate.text) {
+        const parts =
+          plate.kind === "dimension" ? splitDimensionCaption(plate.text) : null;
+        if (parts?.prefix) {
+          const prefix = document.createElement("span");
+          prefix.className = "svg3dx-dim-affix";
+          prefix.textContent = parts.prefix;
+          node.appendChild(prefix);
+        }
+        const body = document.createElement("span");
+        body.className = "svg3dx-label-text";
+        body.textContent = parts ? parts.measure : plate.text;
+        node.appendChild(body);
+        if (parts?.suffix) {
+          const suffix = document.createElement("span");
+          suffix.className = "svg3dx-dim-affix";
+          suffix.textContent = parts.suffix;
+          node.appendChild(suffix);
+        }
+      }
+    });
+    for (const [obj, node] of this.nodes) {
+      if (!seen.has(obj)) {
+        node.remove();
+        this.nodes.delete(obj);
+      }
+    }
+  }
+
+  /** Label or dimension plate under the pointer, ignoring pointer-events. */
+  hitPath(clientX: number, clientY: number): string | null {
+    const hit = this.hitPlate(clientX, clientY);
+    return hit ? annotationEditPath(hit.obj) : null;
+  }
+
+  private hitPlate(
+    clientX: number,
+    clientY: number
+  ): { obj: THREE.Object3D; node: HTMLElement } | null {
+    const entries = [...this.nodes.entries()].reverse();
+    for (const [obj, node] of entries) {
+      if (node.style.display === "none") continue;
+      const rect = node.getBoundingClientRect();
+      if (
+        clientX >= rect.left &&
+        clientX <= rect.right &&
+        clientY >= rect.top &&
+        clientY <= rect.bottom
+      ) {
+        return { obj, node };
+      }
+    }
+    return null;
+  }
+
+  private readonly onCanvasPointerDown = (event: PointerEvent): void => {
+    if (event.button !== 0) return;
+    const hit = this.hitPlate(event.clientX, event.clientY);
+    if (!hit || hit.node.dataset.editing === "1") return;
+    // Alt+drag repositions the plate. A plain drag stays a camera orbit.
+    if (event.altKey) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const origin = new THREE.Vector3().setFromMatrixPosition(hit.obj.matrixWorld);
+      const root = annotationRoot(hit.obj);
+      this.drag = {
+        obj: hit.obj,
+        node: hit.node,
+        x: event.clientX,
+        y: event.clientY,
+        moved: false,
+        origin,
+        offset0: [
+          ...(((root.userData.svg3dxDimOffset as number[] | undefined) ?? [
+            0, 0, 0,
+          ]) as number[]),
+        ],
+        position0: root.position.clone(),
+      };
+      this.pendingClick = null;
+      this.canvas?.setPointerCapture?.(event.pointerId);
+      return;
+    }
+    this.pendingClick = {
+      obj: hit.obj,
+      node: hit.node,
+      x: event.clientX,
+      y: event.clientY,
+    };
+  };
+
+  private readonly onCanvasPointerMove = (event: PointerEvent): void => {
+    if (this.drag) {
+      const dx = event.clientX - this.drag.x;
+      const dy = event.clientY - this.drag.y;
+      if (!this.drag.moved && dx * dx + dy * dy < 16) return;
+      this.drag.moved = true;
+      this.applyDrag(this.drag.obj, event.clientX, event.clientY);
+      return;
+    }
+    if (this.pendingClick) {
+      const dx = event.clientX - this.pendingClick.x;
+      const dy = event.clientY - this.pendingClick.y;
+      if (dx * dx + dy * dy >= 16) this.pendingClick = null;
+    }
+    if (!this.canvas || event.buttons !== 0) return;
+    const hit = this.hitPlate(event.clientX, event.clientY);
+    this.canvas.style.cursor = hit ? (event.altKey ? "move" : "pointer") : "";
+  };
+
+  private readonly onCanvasPointerUp = (event: PointerEvent): void => {
+    if (this.drag) {
+      const drag = this.drag;
+      this.drag = null;
+      if (this.canvas?.hasPointerCapture(event.pointerId)) {
+        this.canvas.releasePointerCapture(event.pointerId);
+      }
+      if (!drag.moved) {
+        this.emitPick(drag.obj);
+        return;
+      }
+      this.emitDrag(drag.obj);
+      return;
+    }
+    const pending = this.pendingClick;
+    this.pendingClick = null;
+    if (!pending || event.button !== 0) return;
+    const dx = event.clientX - pending.x;
+    const dy = event.clientY - pending.y;
+    if (dx * dx + dy * dy >= 16) return;
+    const hit = this.hitPlate(event.clientX, event.clientY);
+    if (!hit || hit.obj !== pending.obj) return;
+    this.emitPick(hit.obj);
+  };
+
+  private readonly onCanvasDblClick = (event: MouseEvent): void => {
+    const hit = this.hitPlate(event.clientX, event.clientY);
+    if (!hit) return;
+    const plate = hit.obj.userData?.[SVG3DX_PLATE] as AnnotationPlate | undefined;
+    if (!plate || plate.kind !== "dimension") return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.beginValueEdit(hit.node, hit.obj, plate);
+  };
+
+  private emitPick(obj: THREE.Object3D): void {
+    const path = annotationEditPath(obj);
+    if (!path) return;
+    this.el.dispatchEvent(
+      new CustomEvent<AnnotationPickDetail>(SVG3DX_ANNOTATION_PICK, {
+        detail: { path },
+        bubbles: true,
+      })
+    );
+  }
+
+  private emitDrag(obj: THREE.Object3D): void {
+    const path = annotationEditPath(obj);
+    if (!path) return;
+    const root = annotationRoot(obj);
+    const kind = root.userData?.[SVG3DX_ANNOTATION] as AnnotationKind | undefined;
+    const detail: AnnotationDragDetail = { path };
+    if (kind === "dimension") {
+      const offset = (root.userData.svg3dxDimOffset as number[] | undefined) ?? [
+        0, 0, 0,
+      ];
+      detail.offset = offset.map((v) => String(Math.round(v * 1e6) / 1e6)).join(" ");
+    } else {
+      const stored = root.userData.svg3dxLabelMatrix as THREE.Matrix4 | undefined;
+      const plateMatrix = stored ? stored.clone() : new THREE.Matrix4();
+      plateMatrix.setPosition(obj.position);
+      root.userData.svg3dxLabelMatrix = plateMatrix;
+      detail.transform = matrixToS3dx(plateMatrix);
+    }
+    this.el.dispatchEvent(
+      new CustomEvent<AnnotationDragDetail>(SVG3DX_ANNOTATION_DRAG, {
+        detail,
+        bubbles: true,
+      })
+    );
+  }
+
+  private beginValueEdit(
+    node: HTMLElement,
+    obj: THREE.Object3D,
+    plate: AnnotationPlate
+  ): void {
+    if (node.dataset.editing === "1") return;
+    const body = node.querySelector(".svg3dx-label-text");
+    if (!body) return;
+    const parts = splitDimensionCaption(plate.text);
+    const current = parts?.measure ?? plate.text;
+    const input = document.createElement("input");
+    input.className = "svg3dx-dim-edit";
+    input.type = "text";
+    input.inputMode = "decimal";
+    input.value = current;
+    input.size = Math.max(4, current.length);
+    node.dataset.editing = "1";
+    node.style.pointerEvents = "auto";
+    body.replaceWith(input);
+    input.focus();
+    input.select();
+    const finish = (commit: boolean) => {
+      if (node.dataset.editing !== "1") return;
+      node.dataset.editing = "0";
+      node.style.pointerEvents = "none";
+      const next = input.value.trim();
+      const parsedNext = parseDimensionMeasure(next);
+      const span = document.createElement("span");
+      span.className = "svg3dx-label-text";
+      span.textContent = current;
+      input.replaceWith(span);
+      if (!commit || parsedNext === null) return;
+      const oldMeasure = parseDimensionMeasure(plate.text);
+      if (oldMeasure !== null && parsedNext === oldMeasure) return;
+      const path = annotationEditPath(obj);
+      if (!path) return;
+      this.el.dispatchEvent(
+        new CustomEvent<AnnotationValueDetail>(SVG3DX_ANNOTATION_VALUE, {
+          detail: { path, tag: plate.tag, text: plate.text, value: parsedNext },
+          bubbles: true,
+        })
+      );
+    };
+    input.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+      if (event.key === "Enter") {
+        event.preventDefault();
+        finish(true);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener("pointerdown", (event) => event.stopPropagation());
+    input.addEventListener("blur", () => finish(true));
+  }
+
+  private applyDrag(plateObj: THREE.Object3D, clientX: number, clientY: number): void {
+    if (!this.drag || !this.camera || !this.root) return;
+    const rect = this.el.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, this.camera);
+    const view = new THREE.Vector3();
+    this.camera.getWorldDirection(view);
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+      view,
+      this.drag.origin
+    );
+    const hit = new THREE.Vector3();
+    if (!raycaster.ray.intersectPlane(plane, hit)) return;
+    const delta = hit.clone().sub(this.drag.origin);
+    const root = annotationRoot(plateObj);
+    const kind = root.userData?.[SVG3DX_ANNOTATION] as AnnotationKind | undefined;
+    if (kind === "dimension") {
+      const parent = root.parent;
+      const localDelta = delta.clone();
+      if (parent) {
+        const inv = new THREE.Matrix4().copy(parent.matrixWorld).invert();
+        localDelta.transformDirection(inv);
+      }
+      const base = this.drag.offset0;
+      const next = [base[0]! + localDelta.x, base[1]! + localDelta.y, base[2]! + localDelta.z];
+      root.userData.svg3dxDimOffset = next;
+      root.position.copy(this.drag.position0).add(localDelta);
+    } else {
+      const world = this.drag.origin.clone().add(delta);
+      root.worldToLocal(world);
+      plateObj.position.copy(world);
+      rebuildLabelLeader(root as THREE.Group, world);
+    }
+    this.root.updateMatrixWorld(true);
+    this.onChange?.();
+  }
+
+  dispose(): void {
+    this.canvas?.removeEventListener("pointerdown", this.onCanvasPointerDown, true);
+    this.canvas?.removeEventListener("pointermove", this.onCanvasPointerMove);
+    this.canvas?.removeEventListener("pointerup", this.onCanvasPointerUp);
+    this.canvas?.removeEventListener("dblclick", this.onCanvasDblClick);
+    this.nodes.clear();
+    this.el.remove();
+  }
+}

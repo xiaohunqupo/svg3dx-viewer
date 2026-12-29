@@ -213,3 +213,22 @@ export {
   setPickData,
 } from "./pick.js";
 export { SelectionHighlight } from "./highlight.js";
+export {
+  SVG3DX_ANNOTATION_PICK,
+  SVG3DX_ANNOTATION_DRAG,
+  SVG3DX_ANNOTATION_VALUE,
+} from "./annotations.js";
+export type {
+  AnnotationPickDetail,
+  AnnotationDragDetail,
+  AnnotationValueDetail,
+} from "./annotations.js";
+export {
+  dimensionDriveParam,
+  parseDimensionMeasure,
+  splitDimensionCaption,
+  scaledParamValue,
+  formatParamNumber,
+  currentParamNumber,
+} from "./dimensionParam.js";
+export type { DimensionCaptionParts } from "./dimensionParam.js";

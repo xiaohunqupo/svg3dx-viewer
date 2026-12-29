@@ -11,6 +11,7 @@ export const VIEWER_ROOT_CLASS = "svg3dx-viewer-root";
 const CSS = `
 .${VIEWER_ROOT_CLASS} .svg3dx-params-bar,
 .${VIEWER_ROOT_CLASS} .svg3dx-display-mode-bar,
+.${VIEWER_ROOT_CLASS} .svg3dx-annotation-bar,
 .${VIEWER_ROOT_CLASS} .svg3dx-gltf-chrome-bar,
 .${VIEWER_ROOT_CLASS} .svg3dx-settings-bar__frame {
   background: var(--svg3dx-chrome-bg, rgba(255, 255, 255, 0.92));
@@ -19,6 +20,72 @@ const CSS = `
   box-shadow: 0 1px 2px var(--svg3dx-chrome-shadow, rgba(15, 23, 42, 0.06));
   font: 12px/1.3 system-ui, sans-serif;
   color: var(--svg3dx-chrome-fg, #1f2937);
+}
+
+.${VIEWER_ROOT_CLASS} .svg3dx-label-plate,
+.${VIEWER_ROOT_CLASS} .svg3dx-dim-plate {
+  position: absolute;
+  left: 0;
+  top: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px 1px 2px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid #c5ced8;
+  font: 12px/1.3 system-ui, sans-serif;
+  color: #1f2937;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-dim-plate {
+  padding: 1px 6px 1px 2px;
+  background: #1f4b99;
+  border-color: #1f4b99;
+  color: #fff;
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-dim-plate .svg3dx-label-badge {
+  min-width: 0;
+  padding: 0 1px;
+  background: transparent;
+  border-color: transparent;
+  color: inherit;
+  font-weight: 600;
+  font-size: inherit;
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-dim-plate .svg3dx-label-badge.is-driven {
+  min-width: 1.4em;
+  padding: 0 4px;
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.88);
+  color: inherit;
+  font-weight: 700;
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-dim-affix {
+  user-select: none;
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-dim-edit {
+  width: 4.5em;
+  min-width: 3em;
+  border: 0;
+  border-radius: 3px;
+  padding: 0 4px;
+  background: #fff;
+  color: #1f2937;
+  font: inherit;
+}
+.${VIEWER_ROOT_CLASS} .svg3dx-label-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.4em;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  color: #fff;
+  font-weight: 700;
+  font-size: 11px;
+  box-sizing: border-box;
 }
 
 .${VIEWER_ROOT_CLASS} .svg3dx-model-bar {

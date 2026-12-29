@@ -6,6 +6,9 @@ export interface ChromeStrings {
   model: string;
   params: string;
   display: string;
+  annotations: string;
+  labels: string;
+  dimensions: string;
   kernel: string;
   svg3dx: string;
   gltfClipPlay: string;
@@ -66,6 +69,9 @@ const ZH: ChromeStrings = {
   model: "模型",
   params: "参数",
   display: "显示",
+  annotations: "标注",
+  labels: "标签",
+  dimensions: "尺寸",
   kernel: "内核",
   svg3dx: "svg3dx",
   gltfClipPlay: "播放片段",
@@ -120,6 +126,9 @@ const EN: ChromeStrings = {
   model: "Model",
   params: "Params",
   display: "Display",
+  annotations: "Annotate",
+  labels: "Labels",
+  dimensions: "Dimensions",
   kernel: "Kernel",
   svg3dx: "svg3dx",
   gltfClipPlay: "Play clip",

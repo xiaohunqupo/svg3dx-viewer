@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Camera-facing `<s3dx:label>` plates and leaders, plus linear / diameter / radius / angle / arc dimensions; Labels and Dimensions toggles appear when the document contains those elements
+
 ## [0.2.26] - 2026-12-24
 
 Depends on `svg3dx-ffi-wasm@^0.2.16`.
