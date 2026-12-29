@@ -110,13 +110,18 @@ export class SelectionHighlight {
         depthTest?: boolean;
         needsUpdate?: boolean;
       };
+      // Labels and dimensions reuse one material across several lines.
+      // Backup the original color only once, or a later line would record
+      // the already-highlighted accent and clear could not restore it.
+      const prior = this.lineBackups.find((b) => b.material === colored);
       this.lineBackups.push({
         material: colored,
-        color: colored.color.clone(),
-        depthTest: colored.depthTest !== false,
+        color: (prior?.color ?? colored.color).clone(),
+        depthTest: prior ? prior.depthTest : colored.depthTest !== false,
         line,
         renderOrder: prevOrder,
       });
+      if (prior) continue;
       colored.color.copy(SELECTION_EDGE);
       // 2-point lines are often coaxial with solids (e.g. axis + cylinder) and
       // disappear under the mesh; draw the accent on top like a CAD overlay.
@@ -127,14 +132,18 @@ export class SelectionHighlight {
   }
 
   private restoreLines(): void {
-    const seen = new Set<Line>();
+    const seenLine = new Set<Line>();
+    const seenMat = new Set<Material>();
     for (const b of this.lineBackups) {
-      b.material.color?.copy(b.color);
-      b.material.depthTest = b.depthTest;
-      b.material.needsUpdate = true;
-      if (!seen.has(b.line)) {
+      if (!seenMat.has(b.material)) {
+        b.material.color?.copy(b.color);
+        b.material.depthTest = b.depthTest;
+        b.material.needsUpdate = true;
+        seenMat.add(b.material);
+      }
+      if (!seenLine.has(b.line)) {
         b.line.renderOrder = b.renderOrder;
-        seen.add(b.line);
+        seenLine.add(b.line);
       }
     }
     this.lineBackups = [];
