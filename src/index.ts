@@ -224,6 +224,12 @@ export type {
   AnnotationValueDetail,
 } from "./annotations.js";
 export {
+  annotationCaption,
+  collectAnnotationInk,
+  buildAnnotationPaperSvg,
+} from "./annotationInk.js";
+export type { AnnotationInkItem, AnnotationInkMode } from "./annotationInk.js";
+export {
   dimensionDriveParam,
   parseDimensionMeasure,
   splitDimensionCaption,

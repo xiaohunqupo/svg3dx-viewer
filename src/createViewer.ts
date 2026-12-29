@@ -38,6 +38,7 @@ import {
   AnnotationOverlay,
   applyAnnotationVisibility,
   evaluationHasAnnotation,
+  SVG3DX_ANNOTATION,
   SVG3DX_ANNOTATION_VALUE,
   type AnnotationValueDetail,
 } from "./annotations.js";
@@ -555,6 +556,22 @@ export class EmbedViewer {
   private annotationOverlay: AnnotationOverlay | null = null;
   private labelsVisible = true;
   private dimensionsVisible = true;
+  private htmlPlatesVisible = false;
+  private printRestorePlates: boolean | null = null;
+  private printHideViewHelper = false;
+  private readonly onBeforePrint = (): void => {
+    this.printRestorePlates = this.htmlPlatesVisible;
+    this.printHideViewHelper = true;
+    this.setHtmlPlatesVisible(false);
+    this.renderNow();
+  };
+  private readonly onAfterPrint = (): void => {
+    this.printHideViewHelper = false;
+    if (this.printRestorePlates === null) return;
+    this.setHtmlPlatesVisible(this.printRestorePlates);
+    this.printRestorePlates = null;
+    this.invalidate();
+  };
 
   constructor(container: HTMLElement, options: CreateViewerOptions = {}) {
     this.container = container;
@@ -1105,6 +1122,7 @@ export class EmbedViewer {
       onChange: (state) => {
         this.labelsVisible = state.labels;
         this.dimensionsVisible = state.dimensions;
+        this.setHtmlPlatesVisible(state.plates);
         applyAnnotationVisibility(
           this.viewer.root,
           this.labelsVisible,
@@ -1116,6 +1134,10 @@ export class EmbedViewer {
     this.annotationOverlay = new AnnotationOverlay(this.canvasWrap, () =>
       this.invalidate()
     );
+    if (typeof window !== "undefined") {
+      window.addEventListener("beforeprint", this.onBeforePrint);
+      window.addEventListener("afterprint", this.onAfterPrint);
+    }
     this.canvasWrap.addEventListener(SVG3DX_ANNOTATION_VALUE, (event) => {
       const detail = (event as CustomEvent<AnnotationValueDetail>).detail;
       if (detail) void this.applyDimensionValue(detail);
@@ -3462,6 +3484,58 @@ export class EmbedViewer {
     this.paint();
   }
 
+  setHtmlPlatesVisible(visible: boolean): void {
+    this.htmlPlatesVisible = visible;
+    this.annotationOverlay?.setHtmlPlatesVisible(visible);
+  }
+
+  /**
+   * Snapshot of the current view, including in-model annotation glyphs.
+   * HTML plates are omitted.
+   */
+  captureFrame(type = "image/png", quality?: number): string | null {
+    const prevPlates = this.htmlPlatesVisible;
+    const prevHideHelper = this.printHideViewHelper;
+    this.printHideViewHelper = true;
+    this.setHtmlPlatesVisible(false);
+    try {
+      this.renderNow();
+      const src = this.renderer.domElement;
+      return src.toDataURL(type, quality);
+    } finally {
+      this.printHideViewHelper = prevHideHelper;
+      this.setHtmlPlatesVisible(prevPlates);
+      this.invalidate();
+    }
+  }
+
+  /**
+   * Paper SVG of the current view: scene raster with in-model annotation
+   * glyphs. Does not write a camera into the recipe.
+   */
+  exportPaperSvg(): string | null {
+    const overlay = this.annotationOverlay;
+    if (!overlay) return null;
+    const prevPlates = this.htmlPlatesVisible;
+    const prevHideHelper = this.printHideViewHelper;
+    this.printHideViewHelper = true;
+    this.setHtmlPlatesVisible(false);
+    let href: string | null = null;
+    try {
+      this.renderNow();
+      try {
+        href = this.renderer.domElement.toDataURL("image/png");
+      } catch {
+        href = null;
+      }
+    } finally {
+      this.printHideViewHelper = prevHideHelper;
+      this.setHtmlPlatesVisible(prevPlates);
+      this.renderNow();
+    }
+    return overlay.paperSvg(href);
+  }
+
   /**
    * Draw using the current `cssPresented` flag (caller must have refreshed it
    * this turn via `refreshCssPresented` / `renderNow` / tick).
@@ -3483,9 +3557,10 @@ export class EmbedViewer {
     // blend in linear then convert. AA off still uses this path with
     // samples:0 so opacity matches 2x/4x/8x.
     this.overlayPass.scenes = this.overlayScenes;
-    this.overlayPass.viewHelper = this.viewHelperVisible
-      ? this.viewHelper
-      : null;
+    this.overlayPass.viewHelper =
+      this.viewHelperVisible && !this.printHideViewHelper
+        ? this.viewHelper
+        : null;
     if (this.filmGrainPass.enabled) {
       this.filmGrainPass.uniforms["time"].value =
         (performance.now() % 100000) * 0.001;
@@ -3812,6 +3887,10 @@ export class EmbedViewer {
     ro?.disconnect();
     this.settingsBar?.dispose();
     this.displayModeBar?.dispose();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("beforeprint", this.onBeforePrint);
+      window.removeEventListener("afterprint", this.onAfterPrint);
+    }
     this.annotationBar?.dispose();
     this.annotationOverlay?.dispose();
     this.gltfChromeBar?.dispose();

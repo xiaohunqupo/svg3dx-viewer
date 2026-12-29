@@ -4,7 +4,9 @@ import {
   type MaterialLibrary,
   resolveAppearance,
   toThreeLineMaterial,
+  toThreeMaterial,
 } from "./materials.js";
+import { buildSectionFaceGeometry } from "./solids.js";
 import {
   dimensionDriveParam,
   parseDimensionMeasure,
@@ -13,10 +15,18 @@ import {
 import type { ParamMap } from "./wasm.js";
 import { getPickData, pickPathFromObject } from "./pick.js";
 import { mat4x3ToMatrix4 } from "./transform.js";
+import {
+  AnnotationInkLayer,
+  buildAnnotationPaperSvg,
+  type AnnotationInkItem,
+} from "./annotationInk.js";
 
 export const SVG3DX_ANNOTATION = "svg3dxAnnotation";
 export const SVG3DX_PLATE = "svg3dxPlate";
+export const SVG3DX_GLYPH = "svg3dxGlyph";
 export const SVG3DX_ARROW = "svg3dxArrow";
+/** Same default size as `<s3dx:text>`, in model length units. */
+export const ANNOTATION_FONT_SIZE = 16;
 export const SVG3DX_ANNOTATION_PICK = "svg3dx-annotation-pick";
 export const SVG3DX_ANNOTATION_DRAG = "svg3dx-annotation-drag";
 export const SVG3DX_ANNOTATION_VALUE = "svg3dx-annotation-value";
@@ -219,15 +229,101 @@ function sampleArc(
   return { pts, normal: n, start: pts[0]!, end: pts[pts.length - 1]!, sweep };
 }
 
-function attachPlate(group: THREE.Group, plate: AnnotationPlate, at: THREE.Vector3): void {
-  const anchor = new THREE.Object3D();
-  anchor.position.copy(at);
-  anchor.userData[SVG3DX_PLATE] = plate;
-  anchor.raycast = () => {};
-  group.add(anchor);
+function annotationCaption(plate: AnnotationPlate): string {
+  const tag = plate.tag.trim();
+  const text = plate.text.trim();
+  if (plate.kind === "dimension") return text || tag;
+  if (tag && text) return `${tag} ${text}`;
+  return tag || text;
+}
+
+function buildAnnotationGlyphs(
+  plate: AnnotationPlate,
+  styles: Record<string, Value>,
+  library: MaterialLibrary,
+  anchor: "start" | "middle"
+): THREE.Mesh | null {
+  const caption = annotationCaption(plate);
+  if (!caption) return null;
+  const face = buildSectionFaceGeometry({
+    shapes: [
+      {
+        tag: "text",
+        text: caption,
+        x: 0,
+        y: 0,
+        "font-size": ANNOTATION_FONT_SIZE,
+        "font-family": "Noto Sans SC",
+        "text-anchor": anchor,
+        "dominant-baseline": "alphabetic",
+      },
+    ],
+  } as Value);
+  if (!face) return null;
+  const [r, g, b] = annotationRgb(styles, library);
+  const appearance = resolveAppearance(
+    { ...styles, fill: [r, g, b, 1], opacity: 1 },
+    library
+  );
+  const mesh = new THREE.Mesh(face, toThreeMaterial(appearance, "solid"));
+  mesh.userData[SVG3DX_GLYPH] = true;
+  mesh.renderOrder = 9;
+  return mesh;
+}
+
+function attachPlate(
+  group: THREE.Group,
+  plate: AnnotationPlate,
+  matrix: THREE.Matrix4,
+  styles: Record<string, Value>,
+  library: MaterialLibrary,
+  textAnchor: "start" | "middle",
+  lift = 0
+): THREE.Object3D {
+  const holder = new THREE.Group();
+  holder.userData[SVG3DX_PLATE] = plate;
+  const glyphs = buildAnnotationGlyphs(plate, styles, library, textAnchor);
+  if (glyphs) {
+    if (lift) glyphs.position.y = lift;
+    holder.add(glyphs);
+  }
+  holder.applyMatrix4(matrix);
+  group.add(holder);
+  return holder;
+}
+
+export function applyAnnotationGlyphVisibility(
+  root: THREE.Object3D,
+  visible: boolean
+): void {
+  root.traverse((obj) => {
+    if (obj.userData?.[SVG3DX_GLYPH]) obj.visible = visible;
+  });
+}
+
+function dimensionTextMatrix(
+  at: THREE.Vector3,
+  dir: THREE.Vector3,
+  planeN: THREE.Vector3
+): THREE.Matrix4 {
+  const x = dir.clone();
+  if (x.lengthSq() < 1e-12) x.set(1, 0, 0);
+  x.normalize();
+  let z = planeN.clone();
+  if (z.lengthSq() < 1e-12) z.set(0, 0, 1);
+  z.normalize();
+  const y = new THREE.Vector3().crossVectors(z, x);
+  if (y.lengthSq() < 1e-12) {
+    y.set(0, 0, 1).cross(x);
+    if (y.lengthSq() < 1e-12) y.set(0, 1, 0).cross(x);
+  }
+  y.normalize();
+  z.crossVectors(x, y).normalize();
+  return new THREE.Matrix4().makeBasis(x, y, z).setPosition(at);
 }
 
 const SVG3DX_LEADER = "svg3dxLeader";
+export const SVG3DX_SHELF = "svg3dxShelf";
 
 function markLeader(obj: THREE.Object3D): void {
   obj.userData[SVG3DX_LEADER] = true;
@@ -286,6 +382,7 @@ export function rebuildLabelLeader(group: THREE.Group, platePos: THREE.Vector3):
       material
     );
     markLeader(shelf);
+    shelf.userData[SVG3DX_SHELF] = true;
     group.add(shelf);
   }
   const term = str(group.userData.svg3dxLabelTerm as Value) || "arrow";
@@ -344,7 +441,10 @@ export function buildLabelObject(
   attachPlate(
     group,
     { kind: "label", tag, text, color: colorCss(styles, library) },
-    platePos
+    plateXf,
+    styles,
+    library,
+    "start"
   );
   return group;
 }
@@ -384,7 +484,15 @@ export function buildDimensionObject(
     const size = THREE.MathUtils.clamp(dir.length() * 0.08, 2, 8);
     addArrow(group, a, dir, n, size, material);
     addArrow(group, b, dir.clone().negate(), n, size, material);
-    attachPlate(group, plate, a.clone().add(b).multiplyScalar(0.5));
+    attachPlate(
+      group,
+      plate,
+      dimensionTextMatrix(a.clone().add(b).multiplyScalar(0.5), dir, n),
+      styles,
+      library,
+      "middle",
+      ANNOTATION_FONT_SIZE * 0.35
+    );
   } else if (form === "radius") {
     const center = point(params.center);
     const to = point(params.to);
@@ -394,7 +502,19 @@ export function buildDimensionObject(
     const b = to.clone().add(offset);
     group.add(lineFromPoints([a, b], material));
     addArrow(group, b, dir, planeNormal(dir, new THREE.Vector3(0, 0, 1)), THREE.MathUtils.clamp(dir.length() * 0.12, 2, 8), material);
-    attachPlate(group, plate, a.clone().add(b).multiplyScalar(0.5));
+    attachPlate(
+      group,
+      plate,
+      dimensionTextMatrix(
+        a.clone().add(b).multiplyScalar(0.5),
+        dir,
+        planeNormal(dir, new THREE.Vector3(0, 0, 1))
+      ),
+      styles,
+      library,
+      "middle",
+      ANNOTATION_FONT_SIZE * 0.35
+    );
   } else if (form === "angle" || form === "arc") {
     const center = point(params.center);
     const from = point(params.from);
@@ -422,7 +542,18 @@ export function buildDimensionObject(
     addArrow(group, arc.start, startDir.clone().negate(), arc.normal, size, material);
     addArrow(group, arc.end, endDir.clone().negate(), arc.normal, size, material);
     const mid = arc.pts[Math.floor(arc.pts.length / 2)]!;
-    attachPlate(group, plate, mid);
+    const tangent = arc.pts[Math.min(arc.pts.length - 1, Math.floor(arc.pts.length / 2) + 1)]!
+      .clone()
+      .sub(arc.pts[Math.max(0, Math.floor(arc.pts.length / 2) - 1)]!);
+    attachPlate(
+      group,
+      plate,
+      dimensionTextMatrix(mid, tangent, arc.normal),
+      styles,
+      library,
+      "middle",
+      ANNOTATION_FONT_SIZE * 0.35
+    );
   } else {
     return null;
   }
@@ -540,6 +671,11 @@ export class AnnotationOverlay {
   private root: THREE.Object3D | null = null;
   private camera: THREE.Camera | null = null;
   private canvas: HTMLCanvasElement | null = null;
+  private readonly ink: AnnotationInkLayer;
+  private htmlPlatesVisible = false;
+  private plateHits: { obj: THREE.Object3D; left: number; top: number; right: number; bottom: number }[] =
+    [];
+  private lastSize = { width: 1, height: 1 };
   private drag: {
     obj: THREE.Object3D;
     node: HTMLElement;
@@ -565,9 +701,10 @@ export class AnnotationOverlay {
     this.el = document.createElement("div");
     this.el.className = "svg3dx-annotation-overlay";
     this.el.style.cssText =
-      "position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:1;";
-    host.appendChild(this.el);
+      "position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:2;";
     this.canvas = host.querySelector("canvas");
+    host.appendChild(this.el);
+    this.ink = new AnnotationInkLayer(host);
     this.canvas?.addEventListener("pointerdown", this.onCanvasPointerDown, true);
     this.canvas?.addEventListener("pointermove", this.onCanvasPointerMove);
     this.canvas?.addEventListener("pointerup", this.onCanvasPointerUp);
@@ -583,7 +720,12 @@ export class AnnotationOverlay {
   ): void {
     this.root = root;
     this.camera = camera;
+    this.lastSize = { width, height };
     orientAnnotationArrows(root, camera);
+    applyAnnotationGlyphVisibility(root, !this.htmlPlatesVisible);
+    this.el.style.display = this.htmlPlatesVisible ? "block" : "none";
+    this.ink.paint(root, camera, width, height, false, "browse");
+    this.plateHits = [];
     const seen = new Set<THREE.Object3D>();
     root.updateMatrixWorld(true);
     root.traverse((obj) => {
@@ -611,8 +753,23 @@ export class AnnotationOverlay {
         this.nodes.set(obj, node);
       }
       if (node.dataset.editing !== "1") node.style.pointerEvents = "none";
-      node.style.display = visible ? "flex" : "none";
-      if (!visible) return;
+      node.style.display = visible && this.htmlPlatesVisible ? "flex" : "none";
+      if (visible) {
+        this.world.setFromMatrixPosition(obj.matrixWorld);
+        this.world.project(camera);
+        if (this.world.z <= 1) {
+          const x = (this.world.x * 0.5 + 0.5) * width;
+          const y = (-this.world.y * 0.5 + 0.5) * height;
+          this.plateHits.push({
+            obj,
+            left: x - 48,
+            top: y - 20,
+            right: x + 48,
+            bottom: y + 12,
+          });
+        }
+      }
+      if (!visible || !this.htmlPlatesVisible) return;
       this.world.setFromMatrixPosition(obj.matrixWorld);
       const hidden = occluded(root, camera, this.world);
       this.world.project(camera);
@@ -668,6 +825,82 @@ export class AnnotationOverlay {
     }
   }
 
+  setHtmlPlatesVisible(visible: boolean): void {
+    this.htmlPlatesVisible = visible;
+    this.el.style.display = visible ? "block" : "none";
+    if (this.root) applyAnnotationGlyphVisibility(this.root, !visible);
+  }
+
+  htmlPlatesOn(): boolean {
+    return this.htmlPlatesVisible;
+  }
+
+  inkItems(): AnnotationInkItem[] {
+    const items: AnnotationInkItem[] = [];
+    if (!this.root) return items;
+    this.root.traverse((obj) => {
+      const plate = obj.userData?.[SVG3DX_PLATE] as AnnotationPlate | undefined;
+      if (!plate) return;
+      let visible = true;
+      let cur: THREE.Object3D | null = obj;
+      while (cur) {
+        if (!cur.visible) {
+          visible = false;
+          break;
+        }
+        cur = cur.parent;
+      }
+      if (!visible) return;
+      const caption = annotationCaption(plate);
+      if (!caption) return;
+      items.push({
+        kind: plate.kind,
+        caption,
+        color: plate.color,
+        x: 0,
+        y: 0,
+        opacity: 1,
+        textX: 0,
+        textY: 0,
+        textWidth: 0,
+        shelf: null,
+        hit: { left: 0, top: 0, right: 0, bottom: 0 },
+        obj,
+      });
+    });
+    return items;
+  }
+
+  paintInkOnto(
+    ctx: CanvasRenderingContext2D,
+    cssWidth: number,
+    cssHeight: number,
+    scaleX: number,
+    scaleY: number
+  ): void {
+    if (!this.root || !this.camera) return;
+    this.ink.paintOnto(
+      ctx,
+      this.root,
+      this.camera,
+      cssWidth,
+      cssHeight,
+      scaleX,
+      scaleY
+    );
+  }
+
+  paperSvg(imageHref?: string | null): string | null {
+    if (!this.root || !this.camera) return null;
+    return buildAnnotationPaperSvg(
+      this.root,
+      this.camera,
+      this.lastSize.width,
+      this.lastSize.height,
+      imageHref
+    );
+  }
+
   /** Label or dimension plate under the pointer, ignoring pointer-events. */
   hitPath(clientX: number, clientY: number): string | null {
     const hit = this.hitPlate(clientX, clientY);
@@ -678,6 +911,19 @@ export class AnnotationOverlay {
     clientX: number,
     clientY: number
   ): { obj: THREE.Object3D; node: HTMLElement } | null {
+    if (!this.htmlPlatesVisible) {
+      const rect = this.el.getBoundingClientRect();
+      const x = clientX - rect.left;
+      const y = clientY - rect.top;
+      for (let i = this.plateHits.length - 1; i >= 0; i--) {
+        const hit = this.plateHits[i]!;
+        if (x >= hit.left && x <= hit.right && y >= hit.top && y <= hit.bottom) {
+          const node = this.nodes.get(hit.obj);
+          return node ? { obj: hit.obj, node } : { obj: hit.obj, node: this.el };
+        }
+      }
+      return null;
+    }
     const entries = [...this.nodes.entries()].reverse();
     for (const [obj, node] of entries) {
       if (node.style.display === "none") continue;
@@ -698,6 +944,15 @@ export class AnnotationOverlay {
     if (event.button !== 0) return;
     const hit = this.hitPlate(event.clientX, event.clientY);
     if (!hit || hit.node.dataset.editing === "1") return;
+    if (!this.htmlPlatesVisible) {
+      this.pendingClick = {
+        obj: hit.obj,
+        node: hit.node,
+        x: event.clientX,
+        y: event.clientY,
+      };
+      return;
+    }
     // Alt+drag repositions the plate. A plain drag stays a camera orbit.
     if (event.altKey) {
       event.preventDefault();
@@ -775,6 +1030,7 @@ export class AnnotationOverlay {
   };
 
   private readonly onCanvasDblClick = (event: MouseEvent): void => {
+    if (!this.htmlPlatesVisible) return;
     const hit = this.hitPlate(event.clientX, event.clientY);
     if (!hit) return;
     const plate = hit.obj.userData?.[SVG3DX_PLATE] as AnnotationPlate | undefined;
@@ -925,6 +1181,7 @@ export class AnnotationOverlay {
     this.canvas?.removeEventListener("pointerup", this.onCanvasPointerUp);
     this.canvas?.removeEventListener("dblclick", this.onCanvasDblClick);
     this.nodes.clear();
+    this.ink.dispose();
     this.el.remove();
   }
 }

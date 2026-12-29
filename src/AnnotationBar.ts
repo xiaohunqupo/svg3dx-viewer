@@ -8,6 +8,7 @@ import {
 export interface AnnotationBarState {
   labels: boolean;
   dimensions: boolean;
+  plates: boolean;
 }
 
 export interface AnnotationBarOptions {
@@ -21,8 +22,10 @@ export class AnnotationBar {
   private titleEl: HTMLSpanElement;
   private labelsLabel: HTMLSpanElement;
   private dimsLabel: HTMLSpanElement;
+  private platesLabel: HTMLSpanElement;
   private labelsInput: HTMLInputElement;
   private dimsInput: HTMLInputElement;
+  private platesInput: HTMLInputElement;
   private onChange?: (state: AnnotationBarState) => void;
   private locale: ViewerLocale;
   private hasLabels = false;
@@ -55,12 +58,15 @@ export class AnnotationBar {
     const dims = this.makeToggle(true);
     this.dimsInput = dims.input;
     this.dimsLabel = dims.labelSpan;
+    const plates = this.makeToggle(false);
+    this.platesInput = plates.input;
+    this.platesLabel = plates.labelSpan;
 
     for (const type of ["pointerdown", "pointerup", "wheel", "click"] as const) {
       this.el.addEventListener(type, (e) => e.stopPropagation());
     }
 
-    this.el.append(this.titleEl, labels.row, dims.row);
+    this.el.append(this.titleEl, labels.row, dims.row, plates.row);
     parent.appendChild(this.el);
     this.applyLocale();
   }
@@ -69,6 +75,7 @@ export class AnnotationBar {
     return {
       labels: this.labelsInput.checked,
       dimensions: this.dimsInput.checked,
+      plates: this.platesInput.checked,
     };
   }
 
@@ -77,6 +84,8 @@ export class AnnotationBar {
     this.hasDimensions = hasDimensions;
     this.labelsInput.parentElement!.style.display = hasLabels ? "inline-flex" : "none";
     this.dimsInput.parentElement!.style.display = hasDimensions ? "inline-flex" : "none";
+    this.platesInput.parentElement!.style.display =
+      hasLabels || hasDimensions ? "inline-flex" : "none";
     this.el.style.display = hasLabels || hasDimensions ? "flex" : "none";
   }
 
@@ -94,6 +103,7 @@ export class AnnotationBar {
     this.titleEl.textContent = s.annotations;
     this.labelsLabel.textContent = s.labels;
     this.dimsLabel.textContent = s.dimensions;
+    this.platesLabel.textContent = s.plates;
   }
 
   private makeToggle(checked: boolean): {

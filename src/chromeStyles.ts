@@ -74,6 +74,31 @@ const CSS = `
   color: #1f2937;
   font: inherit;
 }
+.${VIEWER_ROOT_CLASS} .svg3dx-annotation-ink {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+
+@media print {
+  .${VIEWER_ROOT_CLASS} .svg3dx-params-bar,
+  .${VIEWER_ROOT_CLASS} .svg3dx-display-mode-bar,
+  .${VIEWER_ROOT_CLASS} .svg3dx-annotation-bar,
+  .${VIEWER_ROOT_CLASS} .svg3dx-gltf-chrome-bar,
+  .${VIEWER_ROOT_CLASS} .svg3dx-settings-bar,
+  .${VIEWER_ROOT_CLASS} .svg3dx-settings-bar__frame,
+  .${VIEWER_ROOT_CLASS} .svg3dx-model-bar,
+  .${VIEWER_ROOT_CLASS} .svg3dx-annotation-overlay {
+    display: none !important;
+  }
+  .${VIEWER_ROOT_CLASS} .svg3dx-annotation-ink {
+    display: none !important;
+  }
+}
+
 .${VIEWER_ROOT_CLASS} .svg3dx-label-badge {
   display: inline-flex;
   align-items: center;

@@ -9,6 +9,7 @@ export interface ChromeStrings {
   annotations: string;
   labels: string;
   dimensions: string;
+  plates: string;
   kernel: string;
   svg3dx: string;
   gltfClipPlay: string;
@@ -72,6 +73,7 @@ const ZH: ChromeStrings = {
   annotations: "标注",
   labels: "标签",
   dimensions: "尺寸",
+  plates: "文字牌",
   kernel: "内核",
   svg3dx: "svg3dx",
   gltfClipPlay: "播放片段",
@@ -129,6 +131,7 @@ const EN: ChromeStrings = {
   annotations: "Annotate",
   labels: "Labels",
   dimensions: "Dimensions",
+  plates: "Plates",
   kernel: "Kernel",
   svg3dx: "svg3dx",
   gltfClipPlay: "Play clip",

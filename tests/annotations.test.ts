@@ -1,12 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import * as THREE from "three";
+import { ensureDefaultFont } from "../src/fontOutlines.js";
 import { buildPrimitive } from "../src/primitive.js";
 import {
   AnnotationOverlay,
   applyAnnotationVisibility,
   SVG3DX_ANNOTATION,
+  SVG3DX_GLYPH,
   SVG3DX_PLATE,
 } from "../src/annotations.js";
+import {
+  annotationCaption,
+  buildAnnotationPaperSvg,
+} from "../src/annotationInk.js";
 
 const identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
 
@@ -27,7 +33,19 @@ function lineCount(obj: THREE.Object3D): number {
   return n;
 }
 
+function glyphMesh(obj: THREE.Object3D): THREE.Mesh | null {
+  let found: THREE.Mesh | null = null;
+  obj.traverse((c) => {
+    if (!found && c.userData?.[SVG3DX_GLYPH]) found = c as THREE.Mesh;
+  });
+  return found;
+}
+
 describe("annotation primitives", () => {
+  beforeAll(async () => {
+    await ensureDefaultFont();
+  });
+
   it("draws a leader label with terminator and plate", () => {
     const obj = buildPrimitive(
       "label",
@@ -307,6 +325,7 @@ describe("annotation primitives", () => {
     const host = document.createElement("div");
     document.body.appendChild(host);
     const overlay = new AnnotationOverlay(host);
+    overlay.setHtmlPlatesVisible(true);
     const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
     camera.position.set(0, -200, 80);
     camera.lookAt(0, 0, 0);
@@ -325,5 +344,145 @@ describe("annotation primitives", () => {
         { text: "arc", driven: false, param: "" },
       ])
     );
+  });
+
+  it("keeps annotation text when HTML plates are turned off", () => {
+    const root = new THREE.Group();
+    root.add(
+      buildPrimitive(
+        "label",
+        { tag: "N1", text: "进气口", from: [0, 0, 30] },
+        [1, 0, 0, 0, 1, 0, 0, 0, 1, 20, 0, 40],
+        "solid"
+      )!
+    );
+    root.add(
+      buildPrimitive(
+        "dimension",
+        {
+          form: "linear",
+          tag: "L",
+          from: [0, 0, 0],
+          to: [0, 0, 120],
+          text: "120",
+        },
+        identity,
+        "solid"
+      )!
+    );
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const overlay = new AnnotationOverlay(host);
+    const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
+    camera.position.set(0, -200, 80);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld(true);
+    overlay.setHtmlPlatesVisible(false);
+    overlay.sync(root, camera, 400, 400, { L: 120 });
+    expect(overlay.htmlPlatesOn()).toBe(false);
+    expect(overlay.el.style.display).toBe("none");
+    const captions = overlay.inkItems().map((item) => item.caption);
+    overlay.dispose();
+    host.remove();
+    expect(captions).toEqual(
+      expect.arrayContaining(["N1 进气口", "120"])
+    );
+  });
+
+  it("hides annotation text together with labels and dimensions", () => {
+    const root = new THREE.Group();
+    root.add(
+      buildPrimitive(
+        "label",
+        { tag: "N1", text: "进气口" },
+        identity,
+        "solid"
+      )!
+    );
+    applyAnnotationVisibility(root, false, true);
+    const mesh = glyphMesh(root);
+    expect(mesh).not.toBeNull();
+    let visible = true;
+    let cur: THREE.Object3D | null = mesh;
+    while (cur) {
+      if (!cur.visible) visible = false;
+      cur = cur.parent;
+    }
+    expect(visible).toBe(false);
+  });
+
+  it("draws label text as planar glyphs posed by transform", () => {
+    const obj = buildPrimitive(
+      "label",
+      { tag: "N1", text: "进气口" },
+      [0, 1, 0, -1, 0, 0, 0, 0, 1, 20, 0, 40],
+      "solid"
+    )!;
+    obj.updateMatrixWorld(true);
+    const mesh = glyphMesh(obj);
+    expect(mesh).not.toBeNull();
+    expect(mesh!.geometry.getAttribute("position").count).toBeGreaterThan(8);
+    const local = new THREE.Vector3(10, 0, 0);
+    mesh!.localToWorld(local);
+    expect(local.x).toBeCloseTo(20);
+    expect(local.y).toBeCloseTo(10);
+    expect(local.z).toBeCloseTo(40);
+  });
+
+  it("writes leader strokes into paper SVG and keeps in-model glyphs", () => {
+    const root = new THREE.Group();
+    const label = buildPrimitive(
+      "label",
+      { tag: "N1", text: "进气口", from: [0, 0, 0] },
+      [1, 0, 0, 0, 1, 0, 0, 0, 1, 40, 0, 20],
+      "solid"
+    )!;
+    root.add(label);
+    root.add(
+      buildPrimitive(
+        "dimension",
+        { form: "linear", from: [0, 0, 0], to: [80, 0, 0], text: "80" },
+        identity,
+        "solid"
+      )!
+    );
+    const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
+    camera.position.set(40, -180, 60);
+    camera.lookAt(40, 0, 0);
+    camera.updateMatrixWorld(true);
+    const svg = buildAnnotationPaperSvg(root, camera, 400, 400);
+    expect(svg).toContain("<svg");
+    expect(svg).toContain("<path ");
+    expect(svg).not.toContain("<text");
+    expect(glyphMesh(label)).not.toBeNull();
+    expect(annotationCaption({ kind: "label", tag: "N1", text: "进气口", color: "#000" })).toBe(
+      "N1 进气口"
+    );
+  });
+
+  it("keeps glyph text in the scene for capture when HTML plates are off", () => {
+    const root = new THREE.Group();
+    root.add(
+      buildPrimitive(
+        "label",
+        { tag: "V1", text: "示例设备" },
+        identity,
+        "solid"
+      )!
+    );
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const overlay = new AnnotationOverlay(host);
+    const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
+    camera.position.set(0, -200, 80);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld(true);
+    overlay.setHtmlPlatesVisible(false);
+    overlay.sync(root, camera, 400, 400);
+    const mesh = glyphMesh(root);
+    overlay.dispose();
+    host.remove();
+    expect(mesh).not.toBeNull();
+    expect(mesh!.visible).toBe(true);
   });
 });

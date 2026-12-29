@@ -827,7 +827,8 @@ function evaluationHasText(result: EvaluationResult): boolean {
   const walk = (insts: GeometryInstruction[]): boolean => {
     for (const inst of insts) {
       if (inst.type === "primitive") {
-        if (inst.kind === "text") return true;
+        if (inst.kind === "text" || inst.kind === "label" || inst.kind === "dimension")
+          return true;
         if (inst.kind === "section" && sectionHasText(inst.params)) return true;
         if (
           (inst.kind === "extrude" ||
