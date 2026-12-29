@@ -226,6 +226,82 @@ describe("annotation primitives", () => {
     expect(plate.length()).toBeCloseTo(74, 4);
   });
 
+  it("keeps dimension text on the local XY axes", () => {
+    const radius = buildPrimitive(
+      "dimension",
+      {
+        form: "radius",
+        center: [-148, -18, 8],
+        to: [-148, -54, 8],
+        offset: [-52, 0, 8],
+        text: "R 36",
+      },
+      identity,
+      "solid"
+    )!;
+    radius.updateMatrixWorld(true);
+    const radiusGlyph = glyphMesh(radius)!;
+    const radiusNormal = new THREE.Vector3(0, 0, 1).transformDirection(
+      radiusGlyph.matrixWorld
+    );
+    const radiusBaseline = new THREE.Vector3(1, 0, 0).transformDirection(
+      radiusGlyph.matrixWorld
+    );
+    expect(radiusNormal.z).toBeGreaterThan(0.99);
+    expect(radiusBaseline.x).toBeGreaterThan(0.99);
+    const radiusAnchor = new THREE.Vector3();
+    radius.traverse((child) => {
+      if (child.userData?.[SVG3DX_PLATE]) radiusAnchor.setFromMatrixPosition(child.matrixWorld);
+    });
+    expect(radiusAnchor.x).toBeCloseTo(-200);
+    expect(radiusAnchor.y).toBeCloseTo(-36);
+    expect(radiusAnchor.z).toBeCloseTo(16);
+
+    const upright = buildPrimitive(
+      "dimension",
+      {
+        form: "linear",
+        from: [0, 0, 0],
+        to: [0, 0, 40],
+        offset: [0, 10, 0],
+        text: "40",
+      },
+      identity,
+      "solid"
+    )!;
+    upright.updateMatrixWorld(true);
+    const uprightGlyph = glyphMesh(upright)!;
+    const uprightBaseline = new THREE.Vector3(1, 0, 0).transformDirection(
+      uprightGlyph.matrixWorld
+    );
+    const uprightNormal = new THREE.Vector3(0, 0, 1).transformDirection(
+      uprightGlyph.matrixWorld
+    );
+    expect(uprightBaseline.x).toBeGreaterThan(0.99);
+    expect(uprightNormal.z).toBeGreaterThan(0.99);
+    const uprightAnchor = new THREE.Vector3();
+    upright.traverse((child) => {
+      if (child.userData?.[SVG3DX_PLATE]) {
+        uprightAnchor.setFromMatrixPosition(child.matrixWorld);
+      }
+    });
+    expect(uprightAnchor.x).toBeCloseTo(0);
+    expect(uprightAnchor.y).toBeCloseTo(10);
+    expect(uprightAnchor.z).toBeCloseTo(20);
+
+    const turned = buildPrimitive(
+      "dimension",
+      { form: "linear", from: [0, 0, 0], to: [40, 0, 0], text: "40" },
+      [0, 1, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0],
+      "solid"
+    )!;
+    turned.updateMatrixWorld(true);
+    const turnedBaseline = new THREE.Vector3(1, 0, 0).transformDirection(
+      glyphMesh(turned)!.matrixWorld
+    );
+    expect(turnedBaseline.y).toBeGreaterThan(0.99);
+  });
+
   it("shifts a radius line by offset and keeps annotation lines unoccluded", () => {
     const plain = buildPrimitive(
       "dimension",
@@ -427,6 +503,11 @@ describe("annotation primitives", () => {
     expect(local.x).toBeCloseTo(20);
     expect(local.y).toBeCloseTo(10);
     expect(local.z).toBeCloseTo(40);
+    const nodePos = new THREE.Vector3();
+    obj.getWorldPosition(nodePos);
+    expect(nodePos.x).toBeCloseTo(20);
+    expect(nodePos.y).toBeCloseTo(0);
+    expect(nodePos.z).toBeCloseTo(40);
   });
 
   it("writes leader strokes into paper SVG and keeps in-model glyphs", () => {

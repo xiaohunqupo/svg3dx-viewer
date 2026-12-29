@@ -198,6 +198,20 @@ function planeNormal(a: THREE.Vector3, b: THREE.Vector3): THREE.Vector3 {
   return n.normalize();
 }
 
+/**
+ * Radius text stays in the plane of the radius line.
+ * `dir ×` world Z stands that plane up when the radius itself lies in XY.
+ * Offset only translates the line, so it does not choose the text plane.
+ */
+function radiusPlaneNormal(dir: THREE.Vector3): THREE.Vector3 {
+  const d = dir.clone();
+  if (d.lengthSq() < 1e-12) return new THREE.Vector3(0, 0, 1);
+  d.normalize();
+  const n = new THREE.Vector3(0, 0, 1).addScaledVector(d, -d.z);
+  if (n.lengthSq() < 1e-12) n.set(0, 1, 0);
+  return n.normalize();
+}
+
 function sampleArc(
   center: THREE.Vector3,
   from: THREE.Vector3,
@@ -301,25 +315,9 @@ export function applyAnnotationGlyphVisibility(
   });
 }
 
-function dimensionTextMatrix(
-  at: THREE.Vector3,
-  dir: THREE.Vector3,
-  planeN: THREE.Vector3
-): THREE.Matrix4 {
-  const x = dir.clone();
-  if (x.lengthSq() < 1e-12) x.set(1, 0, 0);
-  x.normalize();
-  let z = planeN.clone();
-  if (z.lengthSq() < 1e-12) z.set(0, 0, 1);
-  z.normalize();
-  const y = new THREE.Vector3().crossVectors(z, x);
-  if (y.lengthSq() < 1e-12) {
-    y.set(0, 0, 1).cross(x);
-    if (y.lengthSq() < 1e-12) y.set(0, 1, 0).cross(x);
-  }
-  y.normalize();
-  z.crossVectors(x, y).normalize();
-  return new THREE.Matrix4().makeBasis(x, y, z).setPosition(at);
+/** Dimension text stays on local XY: +X writing, +Y up. `at` is the local anchor. */
+function dimensionTextAt(at: THREE.Vector3): THREE.Matrix4 {
+  return new THREE.Matrix4().makeTranslation(at.x, at.y, at.z);
 }
 
 const SVG3DX_LEADER = "svg3dxLeader";
@@ -351,17 +349,25 @@ function labelMaterial(group: THREE.Group): THREE.LineBasicMaterial | null {
   return (line?.material as THREE.LineBasicMaterial) ?? null;
 }
 
+/** Parent-space point into the label group's local frame. */
+function labelLocalPoint(group: THREE.Group, parentPoint: THREE.Vector3): THREE.Vector3 {
+  group.updateMatrix();
+  return parentPoint.clone().applyMatrix4(group.matrix.clone().invert());
+}
+
 /** `from` / `via` stay in parent space; the plate sits at the transformed origin. */
 export function rebuildLabelLeader(group: THREE.Group, platePos: THREE.Vector3): void {
   clearLeaders(group);
   const fromArr = group.userData.svg3dxLabelFrom as number[] | null | undefined;
   if (!fromArr) return;
-  const from = new THREE.Vector3().fromArray(fromArr);
+  const from = labelLocalPoint(group, new THREE.Vector3().fromArray(fromArr));
   if (from.distanceTo(platePos) <= 1e-8) return;
   const material = labelMaterial(group);
   if (!material) return;
   const viaArr = group.userData.svg3dxLabelVia as number[] | null | undefined;
-  const via = viaArr ? new THREE.Vector3().fromArray(viaArr) : null;
+  const via = viaArr
+    ? labelLocalPoint(group, new THREE.Vector3().fromArray(viaArr))
+    : null;
   const pts = [from];
   if (
     via &&
@@ -430,18 +436,19 @@ export function buildLabelObject(
   group.userData[SVG3DX_ANNOTATION] = "label";
   group.userData.svg3dxLabelMaterial = material;
   const plateXf = mat4x3ToMatrix4(transform);
-  const platePos = new THREE.Vector3().setFromMatrixPosition(plateXf);
   group.userData.svg3dxLabelMatrix = plateXf.clone();
   const from = point(params.from);
   const via = point(params.via);
   group.userData.svg3dxLabelFrom = from ? from.toArray() : null;
   group.userData.svg3dxLabelVia = via ? via.toArray() : null;
   group.userData.svg3dxLabelTerm = str(params.terminator) || "arrow";
-  rebuildLabelLeader(group, platePos);
+  // Pose lives on the label node so the editor gizmo sits on the text anchor.
+  group.applyMatrix4(plateXf);
+  rebuildLabelLeader(group, new THREE.Vector3());
   attachPlate(
     group,
     { kind: "label", tag, text, color: colorCss(styles, library) },
-    plateXf,
+    new THREE.Matrix4(),
     styles,
     library,
     "start"
@@ -487,7 +494,7 @@ export function buildDimensionObject(
     attachPlate(
       group,
       plate,
-      dimensionTextMatrix(a.clone().add(b).multiplyScalar(0.5), dir, n),
+      dimensionTextAt(a.clone().add(b).multiplyScalar(0.5)),
       styles,
       library,
       "middle",
@@ -500,16 +507,13 @@ export function buildDimensionObject(
     const dir = to.clone().sub(center);
     const a = center.clone().add(offset);
     const b = to.clone().add(offset);
+    const n = radiusPlaneNormal(dir);
     group.add(lineFromPoints([a, b], material));
-    addArrow(group, b, dir, planeNormal(dir, new THREE.Vector3(0, 0, 1)), THREE.MathUtils.clamp(dir.length() * 0.12, 2, 8), material);
+    addArrow(group, b, dir, n, THREE.MathUtils.clamp(dir.length() * 0.12, 2, 8), material);
     attachPlate(
       group,
       plate,
-      dimensionTextMatrix(
-        a.clone().add(b).multiplyScalar(0.5),
-        dir,
-        planeNormal(dir, new THREE.Vector3(0, 0, 1))
-      ),
+      dimensionTextAt(a.clone().add(b).multiplyScalar(0.5)),
       styles,
       library,
       "middle",
@@ -542,13 +546,10 @@ export function buildDimensionObject(
     addArrow(group, arc.start, startDir.clone().negate(), arc.normal, size, material);
     addArrow(group, arc.end, endDir.clone().negate(), arc.normal, size, material);
     const mid = arc.pts[Math.floor(arc.pts.length / 2)]!;
-    const tangent = arc.pts[Math.min(arc.pts.length - 1, Math.floor(arc.pts.length / 2) + 1)]!
-      .clone()
-      .sub(arc.pts[Math.max(0, Math.floor(arc.pts.length / 2) - 1)]!);
     attachPlate(
       group,
       plate,
-      dimensionTextMatrix(mid, tangent, arc.normal),
+      dimensionTextAt(mid),
       styles,
       library,
       "middle",
@@ -1063,9 +1064,8 @@ export class AnnotationOverlay {
       ];
       detail.offset = offset.map((v) => String(Math.round(v * 1e6) / 1e6)).join(" ");
     } else {
-      const stored = root.userData.svg3dxLabelMatrix as THREE.Matrix4 | undefined;
-      const plateMatrix = stored ? stored.clone() : new THREE.Matrix4();
-      plateMatrix.setPosition(obj.position);
+      root.updateMatrix();
+      const plateMatrix = root.matrix.clone();
       root.userData.svg3dxLabelMatrix = plateMatrix;
       detail.transform = matrixToS3dx(plateMatrix);
     }
@@ -1167,9 +1167,15 @@ export class AnnotationOverlay {
       root.position.copy(this.drag.position0).add(localDelta);
     } else {
       const world = this.drag.origin.clone().add(delta);
-      root.worldToLocal(world);
-      plateObj.position.copy(world);
-      rebuildLabelLeader(root as THREE.Group, world);
+      const parent = root.parent;
+      const local = world.clone();
+      if (parent) parent.worldToLocal(local);
+      root.position.copy(local);
+      root.updateMatrix();
+      const plateLocal = new THREE.Vector3();
+      plateObj.getWorldPosition(plateLocal);
+      root.worldToLocal(plateLocal);
+      rebuildLabelLeader(root as THREE.Group, plateLocal);
     }
     this.root.updateMatrixWorld(true);
     this.onChange?.();
