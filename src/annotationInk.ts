@@ -129,7 +129,7 @@ function lineColor(obj: THREE.Object3D, fallback: string): string {
   return fallback;
 }
 
-/** Collect camera-facing annotation captions in CSS pixels. */
+/** Collect screen HTML annotation captions in CSS pixels. */
 export function collectAnnotationInk(
   root: THREE.Object3D,
   camera: THREE.Camera,

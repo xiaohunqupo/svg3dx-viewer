@@ -226,7 +226,7 @@ describe("annotation primitives", () => {
     expect(plate.length()).toBeCloseTo(74, 4);
   });
 
-  it("keeps dimension text on the local XY axes", () => {
+  it("puts dimension text in the dimension-line plane by default", () => {
     const radius = buildPrimitive(
       "dimension",
       {
@@ -247,8 +247,10 @@ describe("annotation primitives", () => {
     const radiusBaseline = new THREE.Vector3(1, 0, 0).transformDirection(
       radiusGlyph.matrixWorld
     );
+    // A radius is one segment: the plane through it parallel to local XY.
+    // Writing follows the radius, reversed here so the caption stays upright.
     expect(radiusNormal.z).toBeGreaterThan(0.99);
-    expect(radiusBaseline.x).toBeGreaterThan(0.99);
+    expect(radiusBaseline.y).toBeGreaterThan(0.99);
     const radiusAnchor = new THREE.Vector3();
     radius.traverse((child) => {
       if (child.userData?.[SVG3DX_PLATE]) radiusAnchor.setFromMatrixPosition(child.matrixWorld);
@@ -256,6 +258,10 @@ describe("annotation primitives", () => {
     expect(radiusAnchor.x).toBeCloseTo(-200);
     expect(radiusAnchor.y).toBeCloseTo(-36);
     expect(radiusAnchor.z).toBeCloseTo(16);
+    const radiusGlyphAt = new THREE.Vector3().setFromMatrixPosition(
+      radiusGlyph.matrixWorld
+    );
+    expect(radiusGlyphAt.x).toBeLessThan(radiusAnchor.x);
 
     const upright = buildPrimitive(
       "dimension",
@@ -277,8 +283,118 @@ describe("annotation primitives", () => {
     const uprightNormal = new THREE.Vector3(0, 0, 1).transformDirection(
       uprightGlyph.matrixWorld
     );
-    expect(uprightBaseline.x).toBeGreaterThan(0.99);
-    expect(uprightNormal.z).toBeGreaterThan(0.99);
+    // Vertical dimension line: writing runs up +Z, front faces +X.
+    expect(uprightBaseline.z).toBeGreaterThan(0.99);
+    expect(uprightNormal.x).toBeGreaterThan(0.99);
+
+    const diameter = buildPrimitive(
+      "dimension",
+      {
+        form: "diameter",
+        from: [-40, 0, 120],
+        to: [40, 0, 120],
+        offset: [0, -76, 24],
+        text: "Ø 80",
+      },
+      identity,
+      "solid"
+    )!;
+    diameter.updateMatrixWorld(true);
+    const diameterGlyph = glyphMesh(diameter)!;
+    const diameterBaseline = new THREE.Vector3(1, 0, 0).transformDirection(
+      diameterGlyph.matrixWorld
+    );
+    const diameterNormal = new THREE.Vector3(0, 0, 1).transformDirection(
+      diameterGlyph.matrixWorld
+    );
+    // Offset Z tilts the plane; the front still faces +Z and writing stays +X.
+    expect(diameterNormal.z).toBeGreaterThan(0.9);
+    expect(diameterBaseline.x).toBeGreaterThan(0.99);
+    const diameterAnchor = new THREE.Vector3();
+    diameter.traverse((child) => {
+      if (child.userData?.[SVG3DX_PLATE]) {
+        diameterAnchor.setFromMatrixPosition(child.matrixWorld);
+      }
+    });
+    const diameterGlyphAt = new THREE.Vector3().setFromMatrixPosition(
+      diameterGlyph.matrixWorld
+    );
+    // Caption sits further along the offset than the dimension-line midpoint.
+    expect(diameterGlyphAt.y).toBeLessThan(diameterAnchor.y);
+
+    const height = buildPrimitive(
+      "dimension",
+      {
+        form: "linear",
+        from: [0, 0, 0],
+        to: [0, 0, 120],
+        offset: [0, 104, 0],
+        text: "120",
+      },
+      identity,
+      "solid"
+    )!;
+    height.updateMatrixWorld(true);
+    const heightAnchor = new THREE.Vector3();
+    height.traverse((child) => {
+      if (child.userData?.[SVG3DX_PLATE]) {
+        heightAnchor.setFromMatrixPosition(child.matrixWorld);
+      }
+    });
+    const heightGlyphAt = new THREE.Vector3().setFromMatrixPosition(
+      glyphMesh(height)!.matrixWorld
+    );
+    expect(heightGlyphAt.y).toBeGreaterThan(heightAnchor.y);
+
+    const reversed = buildPrimitive(
+      "dimension",
+      {
+        form: "linear",
+        from: [0, 0, 120],
+        to: [0, 0, 0],
+        offset: [0, 104, 0],
+        text: "120",
+      },
+      identity,
+      "solid"
+    )!;
+    reversed.updateMatrixWorld(true);
+    const reversedBaseline = new THREE.Vector3(1, 0, 0).transformDirection(
+      glyphMesh(reversed)!.matrixWorld
+    );
+    const reversedNormal = new THREE.Vector3(0, 0, 1).transformDirection(
+      glyphMesh(reversed)!.matrixWorld
+    );
+    expect(reversedBaseline.z).toBeGreaterThan(0.99);
+    expect(reversedNormal.x).toBeGreaterThan(0.99);
+
+    const sweep = buildPrimitive(
+      "dimension",
+      {
+        form: "angle",
+        center: [-148, -18, 8],
+        from: [-148, -54, 8],
+        to: [-112, -18, 8],
+        radius: 14,
+        text: "90",
+      },
+      identity,
+      "solid"
+    )!;
+    sweep.updateMatrixWorld(true);
+    const sweepAnchor = new THREE.Vector3();
+    sweep.traverse((child) => {
+      if (child.userData?.[SVG3DX_PLATE]) {
+        sweepAnchor.setFromMatrixPosition(child.matrixWorld);
+      }
+    });
+    const sweepGlyphAt = new THREE.Vector3().setFromMatrixPosition(
+      glyphMesh(sweep)!.matrixWorld
+    );
+    const sweepCenter = new THREE.Vector3(-148, -18, 8);
+    expect(sweepGlyphAt.distanceTo(sweepCenter)).toBeGreaterThan(
+      sweepAnchor.distanceTo(sweepCenter)
+    );
     const uprightAnchor = new THREE.Vector3();
     upright.traverse((child) => {
       if (child.userData?.[SVG3DX_PLATE]) {
@@ -299,7 +415,30 @@ describe("annotation primitives", () => {
     const turnedBaseline = new THREE.Vector3(1, 0, 0).transformDirection(
       glyphMesh(turned)!.matrixWorld
     );
-    expect(turnedBaseline.y).toBeGreaterThan(0.99);
+    // 90° about Z maps local −X writing onto world −Y.
+    expect(turnedBaseline.y).toBeLessThan(-0.99);
+  });
+
+  it("puts dimension text back on local XY with text-plane=\"local\"", () => {
+    const obj = buildPrimitive(
+      "dimension",
+      {
+        form: "linear",
+        from: [0, 0, 0],
+        to: [0, 0, 40],
+        offset: [0, 10, 0],
+        "text-plane": "local",
+        text: "40",
+      },
+      identity,
+      "solid"
+    )!;
+    obj.updateMatrixWorld(true);
+    const glyph = glyphMesh(obj)!;
+    const baseline = new THREE.Vector3(1, 0, 0).transformDirection(glyph.matrixWorld);
+    const normal = new THREE.Vector3(0, 0, 1).transformDirection(glyph.matrixWorld);
+    expect(baseline.x).toBeGreaterThan(0.99);
+    expect(normal.z).toBeGreaterThan(0.99);
   });
 
   it("shifts a radius line by offset and keeps annotation lines unoccluded", () => {
@@ -498,6 +637,13 @@ describe("annotation primitives", () => {
     const mesh = glyphMesh(obj);
     expect(mesh).not.toBeNull();
     expect(mesh!.geometry.getAttribute("position").count).toBeGreaterThan(8);
+    const faces: THREE.Mesh[] = [];
+    obj.traverse((child) => {
+      if (child.userData?.[SVG3DX_GLYPH]) faces.push(child as THREE.Mesh);
+    });
+    expect(faces).toHaveLength(2);
+    expect((faces[0]!.material as THREE.Material).side).toBe(THREE.FrontSide);
+    expect(faces[1]!.rotation.y).toBeCloseTo(Math.PI);
     const local = new THREE.Vector3(10, 0, 0);
     mesh!.localToWorld(local);
     expect(local.x).toBeCloseTo(20);

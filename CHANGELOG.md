@@ -11,9 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Camera-facing `<s3dx:label>` plates and leaders, plus linear / diameter / radius / angle / arc dimensions; Labels and Dimensions toggles appear when the document contains those elements
+- `<s3dx:label>` plates and leaders, plus linear / diameter / radius / angle / arc dimensions; Labels and Dimensions toggles appear when the document contains those elements
 - Label and dimension text is drawn as planar glyphs in the annotation local frame, posed by `s3dx:transform`; HTML plates stay optional and can be turned off without hiding the annotation text
-- Dimension value text keeps local +X / +Y and sits at the dimension-line or arc midpoint; `s3dx:transform` is what turns it
+- Dimension value text lies in the dimension-line or dimension-arc plane by default; `text-plane="local"` puts it back on the annotation local XY; `s3dx:transform` poses the whole dimension
+- Dimension captions face the readable side of the dimension plane, reverse writing when that keeps the text upright, and sit on the outer side of the line or arc
+- Annotation glyphs draw a readable face on both sides of the text plane
 
 ## [0.2.26] - 2026-12-24
 

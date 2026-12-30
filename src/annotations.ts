@@ -198,20 +198,6 @@ function planeNormal(a: THREE.Vector3, b: THREE.Vector3): THREE.Vector3 {
   return n.normalize();
 }
 
-/**
- * Radius text stays in the plane of the radius line.
- * `dir ×` world Z stands that plane up when the radius itself lies in XY.
- * Offset only translates the line, so it does not choose the text plane.
- */
-function radiusPlaneNormal(dir: THREE.Vector3): THREE.Vector3 {
-  const d = dir.clone();
-  if (d.lengthSq() < 1e-12) return new THREE.Vector3(0, 0, 1);
-  d.normalize();
-  const n = new THREE.Vector3(0, 0, 1).addScaledVector(d, -d.z);
-  if (n.lengthSq() < 1e-12) n.set(0, 1, 0);
-  return n.normalize();
-}
-
 function sampleArc(
   center: THREE.Vector3,
   from: THREE.Vector3,
@@ -279,10 +265,41 @@ function buildAnnotationGlyphs(
     { ...styles, fill: [r, g, b, 1], opacity: 1 },
     library
   );
-  const mesh = new THREE.Mesh(face, toThreeMaterial(appearance, "solid"));
+  const material = toThreeMaterial(appearance, "solid");
+  material.side = THREE.FrontSide;
+  const mesh = new THREE.Mesh(frontFacingGlyphGeometry(face), material);
   mesh.userData[SVG3DX_GLYPH] = true;
   mesh.renderOrder = 9;
   return mesh;
+}
+
+/** Drop the mirrored back cap so a rotated copy can supply a readable reverse. */
+function frontFacingGlyphGeometry(
+  geom: THREE.BufferGeometry
+): THREE.BufferGeometry {
+  const pos = geom.getAttribute("position");
+  const nrm = geom.getAttribute("normal");
+  const uv = geom.getAttribute("uv");
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  for (let i = 0; i + 2 < pos.count; i += 3) {
+    const nz = (nrm.getZ(i) + nrm.getZ(i + 1) + nrm.getZ(i + 2)) / 3;
+    if (nz < 0) continue;
+    for (let k = 0; k < 3; k++) {
+      positions.push(pos.getX(i + k), pos.getY(i + k), pos.getZ(i + k));
+      normals.push(nrm.getX(i + k), nrm.getY(i + k), nrm.getZ(i + k));
+      if (uv) uvs.push(uv.getX(i + k), uv.getY(i + k));
+    }
+  }
+  geom.dispose();
+  const front = new THREE.BufferGeometry();
+  front.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  front.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  if (uvs.length) {
+    front.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  }
+  return front;
 }
 
 function attachPlate(
@@ -291,19 +308,72 @@ function attachPlate(
   matrix: THREE.Matrix4,
   styles: Record<string, Value>,
   library: MaterialLibrary,
-  textAnchor: "start" | "middle",
-  lift = 0
+  textAnchor: "start" | "middle"
 ): THREE.Object3D {
   const holder = new THREE.Group();
   holder.userData[SVG3DX_PLATE] = plate;
   const glyphs = buildAnnotationGlyphs(plate, styles, library, textAnchor);
   if (glyphs) {
-    if (lift) glyphs.position.y = lift;
     holder.add(glyphs);
+    const back = glyphs.clone();
+    back.rotation.y = Math.PI;
+    back.userData[SVG3DX_GLYPH] = true;
+    holder.add(back);
   }
   holder.applyMatrix4(matrix);
   group.add(holder);
   return holder;
+}
+
+/**
+ * Keep the caption on the outer side of the dimension line or arc.
+ * `outward` is in the annotation local frame; omitted means glyph up.
+ */
+function shiftCaptionOutside(
+  holder: THREE.Object3D,
+  outward: THREE.Vector3 | null,
+  gap: number
+): void {
+  const glyphs = holder.children.filter(
+    (child) => child.userData?.[SVG3DX_GLYPH]
+  ) as THREE.Mesh[];
+  const front = glyphs[0];
+  if (!front) return;
+  front.geometry.computeBoundingBox();
+  const box = front.geometry.boundingBox;
+  if (!box) return;
+  holder.updateMatrix();
+  const up = new THREE.Vector3(0, 1, 0).transformDirection(holder.matrix);
+  const normal = new THREE.Vector3(0, 0, 1).transformDirection(holder.matrix);
+  const out = (outward ?? up).clone();
+  out.addScaledVector(normal, -out.dot(normal));
+  if (out.lengthSq() < 1e-12) out.copy(up);
+  else out.normalize();
+  const align = up.dot(out);
+  if (Math.abs(align) < 1e-6) {
+    const local = out
+      .clone()
+      .transformDirection(holder.matrix.clone().invert())
+      .multiplyScalar(gap - box.min.y);
+    for (const glyph of glyphs) glyph.position.copy(local);
+    return;
+  }
+  const shift =
+    align > 0 ? gap / align - box.min.y : gap / align - box.max.y;
+  for (const glyph of glyphs) glyph.position.y = shift;
+}
+
+function captionOutward(
+  hint: THREE.Vector3,
+  planeN: THREE.Vector3
+): THREE.Vector3 | null {
+  const out = hint.clone();
+  if (planeN.lengthSq() > 1e-12) {
+    const n = planeN.clone().normalize();
+    out.addScaledVector(n, -out.dot(n));
+  }
+  if (out.lengthSq() < 1e-12) return null;
+  return out.normalize();
 }
 
 export function applyAnnotationGlyphVisibility(
@@ -318,6 +388,93 @@ export function applyAnnotationGlyphVisibility(
 /** Dimension text stays on local XY: +X writing, +Y up. `at` is the local anchor. */
 function dimensionTextAt(at: THREE.Vector3): THREE.Matrix4 {
   return new THREE.Matrix4().makeTranslation(at.x, at.y, at.z);
+}
+
+/**
+ * Front of a dimension plane, camera-independent: the side whose normal
+ * points along the dominant local axis, preferring +Z, then +X, then +Y.
+ */
+function readablePlaneNormal(planeN: THREE.Vector3): THREE.Vector3 {
+  const n = planeN.clone();
+  if (n.lengthSq() < 1e-12) n.set(0, 0, 1);
+  n.normalize();
+  const ax = Math.abs(n.x);
+  const ay = Math.abs(n.y);
+  const az = Math.abs(n.z);
+  if (az >= ax && az >= ay) {
+    if (n.z < 0) n.negate();
+  } else if (ax >= ay) {
+    if (n.x < 0) n.negate();
+  } else if (n.y < 0) {
+    n.negate();
+  }
+  return n;
+}
+
+/** Page up on the chosen front: local +Y on a near-horizontal plane, else local +Z. */
+function dimensionTextUp(planeN: THREE.Vector3): THREE.Vector3 {
+  const horizontal =
+    Math.abs(planeN.z) >= Math.abs(planeN.x) &&
+    Math.abs(planeN.z) >= Math.abs(planeN.y);
+  const axis = horizontal
+    ? new THREE.Vector3(0, 1, 0)
+    : new THREE.Vector3(0, 0, 1);
+  const up = axis.addScaledVector(planeN, -axis.dot(planeN));
+  if (up.lengthSq() < 1e-8) {
+    up.set(1, 0, 0).addScaledVector(planeN, -planeN.x);
+  }
+  if (up.lengthSq() < 1e-8) up.set(0, 1, 0);
+  return up.normalize();
+}
+
+/**
+ * Dimension text in the dimension-line / dimension-arc plane.
+ * The front faces the readable side of that plane. Writing follows `dir`,
+ * reversed when that would put the caption upside down on that front.
+ */
+function dimensionTextAlong(
+  at: THREE.Vector3,
+  dir: THREE.Vector3,
+  planeN: THREE.Vector3
+): THREE.Matrix4 {
+  const x = dir.clone();
+  if (x.lengthSq() < 1e-12) x.set(1, 0, 0);
+  x.normalize();
+  const z = readablePlaneNormal(planeN);
+  let y = new THREE.Vector3().crossVectors(z, x);
+  if (y.lengthSq() < 1e-12) {
+    y.set(0, 0, 1).cross(x);
+    if (y.lengthSq() < 1e-12) y.set(0, 1, 0).cross(x);
+  }
+  y.normalize();
+  const up = dimensionTextUp(z);
+  if (Math.abs(x.dot(up)) > Math.SQRT1_2) {
+    if (x.dot(up) < 0) x.negate();
+  } else if (y.dot(up) < 0) {
+    x.negate();
+  }
+  y.crossVectors(z, x).normalize();
+  z.crossVectors(x, y).normalize();
+  return new THREE.Matrix4().makeBasis(x, y, z).setPosition(at);
+}
+
+/**
+ * Radius text plane: a radius is a single segment, so it defines no plane.
+ * Take the plane through the radius closest to local XY: drop the radius
+ * component of local +Z. A radius parallel to Z uses local +Y.
+ */
+function radiusPlaneNormal(dir: THREE.Vector3): THREE.Vector3 {
+  const d = dir.clone();
+  if (d.lengthSq() < 1e-12) return new THREE.Vector3(0, 0, 1);
+  d.normalize();
+  const n = new THREE.Vector3(0, 0, 1).addScaledVector(d, -d.z);
+  if (n.lengthSq() < 1e-12) n.set(0, 1, 0);
+  return n.normalize();
+}
+
+/** `text-plane="local"` puts the caption back on the annotation local XY. */
+function dimensionTextOnLocalPlane(params: Record<string, Value>): boolean {
+  return str(params["text-plane"]).trim() === "local";
 }
 
 const SVG3DX_LEADER = "svg3dxLeader";
@@ -491,13 +648,21 @@ export function buildDimensionObject(
     const size = THREE.MathUtils.clamp(dir.length() * 0.08, 2, 8);
     addArrow(group, a, dir, n, size, material);
     addArrow(group, b, dir.clone().negate(), n, size, material);
-    attachPlate(
+    const mid = a.clone().add(b).multiplyScalar(0.5);
+    const localPlane = dimensionTextOnLocalPlane(params);
+    const holder = attachPlate(
       group,
       plate,
-      dimensionTextAt(a.clone().add(b).multiplyScalar(0.5)),
+      localPlane ? dimensionTextAt(mid) : dimensionTextAlong(mid, dir, n),
       styles,
       library,
-      "middle",
+      "middle"
+    );
+    shiftCaptionOutside(
+      holder,
+      offset.lengthSq() > 1e-12
+        ? captionOutward(offset, localPlane ? new THREE.Vector3(0, 0, 1) : n)
+        : null,
       ANNOTATION_FONT_SIZE * 0.35
     );
   } else if (form === "radius") {
@@ -510,13 +675,21 @@ export function buildDimensionObject(
     const n = radiusPlaneNormal(dir);
     group.add(lineFromPoints([a, b], material));
     addArrow(group, b, dir, n, THREE.MathUtils.clamp(dir.length() * 0.12, 2, 8), material);
-    attachPlate(
+    const mid = a.clone().add(b).multiplyScalar(0.5);
+    const localPlane = dimensionTextOnLocalPlane(params);
+    const holder = attachPlate(
       group,
       plate,
-      dimensionTextAt(a.clone().add(b).multiplyScalar(0.5)),
+      localPlane ? dimensionTextAt(mid) : dimensionTextAlong(mid, dir, n),
       styles,
       library,
-      "middle",
+      "middle"
+    );
+    shiftCaptionOutside(
+      holder,
+      offset.lengthSq() > 1e-12
+        ? captionOutward(offset, localPlane ? new THREE.Vector3(0, 0, 1) : n)
+        : null,
       ANNOTATION_FONT_SIZE * 0.35
     );
   } else if (form === "angle" || form === "arc") {
@@ -546,13 +719,27 @@ export function buildDimensionObject(
     addArrow(group, arc.start, startDir.clone().negate(), arc.normal, size, material);
     addArrow(group, arc.end, endDir.clone().negate(), arc.normal, size, material);
     const mid = arc.pts[Math.floor(arc.pts.length / 2)]!;
-    attachPlate(
+    const iMid = Math.floor(arc.pts.length / 2);
+    const tangent = arc.pts[Math.min(arc.pts.length - 1, iMid + 1)]!
+      .clone()
+      .sub(arc.pts[Math.max(0, iMid - 1)]!);
+    const localPlane = dimensionTextOnLocalPlane(params);
+    const holder = attachPlate(
       group,
       plate,
-      dimensionTextAt(mid),
+      localPlane
+        ? dimensionTextAt(mid)
+        : dimensionTextAlong(mid, tangent, arc.normal),
       styles,
       library,
-      "middle",
+      "middle"
+    );
+    shiftCaptionOutside(
+      holder,
+      captionOutward(
+        mid.clone().sub(center),
+        localPlane ? new THREE.Vector3(0, 0, 1) : arc.normal
+      ),
       ANNOTATION_FONT_SIZE * 0.35
     );
   } else {

@@ -16,7 +16,7 @@ export interface AnnotationBarOptions {
   onChange?: (state: AnnotationBarState) => void;
 }
 
-/** Show / hide camera-facing labels and dimensions when the document has them. */
+/** Show / hide labels and dimensions when the document has them. */
 export class AnnotationBar {
   readonly el: HTMLElement;
   private titleEl: HTMLSpanElement;
