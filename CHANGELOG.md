@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.27] - 2026-12-30
+
+Depends on `svg3dx-ffi-wasm@^0.2.17`.
+
 ### Added
 
 - `<s3dx:label>` plates and leaders, plus linear / diameter / radius / angle / arc dimensions; Labels and Dimensions toggles appear when the document contains those elements
@@ -16,6 +20,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dimension value text lies in the dimension-line or dimension-arc plane by default; `text-plane="local"` puts it back on the annotation local XY; `s3dx:transform` poses the whole dimension
 - Dimension captions face the readable side of the dimension plane, reverse writing when that keeps the text upright, and sit on the outer side of the line or arc
 - Annotation glyphs draw a readable face on both sides of the text plane
+- Dimension captions can drive the external parameter named by `tag`
+- Paper SVG export draws label and dimension text as in-model glyphs
+
+### Changed
+
+- Require `svg3dx-ffi-wasm@^0.2.17` (core 0.2.17: `<s3dx:label>`, `<s3dx:dimension>`, `text-plane`)
+
+### Fixed
+
+- Label plate transform is applied on the label node so the edit gizmo matches the text anchor; leader `from` / `via` convert into local space when the leader is rebuilt
+- Label drag and serialize use the node world matrix and world position so local coordinates and leader endpoints stay consistent
+- Selection highlight restore for labels and dimensions that share a line material: original color and `depthTest` are saved once and restored once, without recording the highlight accent as the original state
 
 ## [0.2.26] - 2026-12-24
 
@@ -385,6 +401,7 @@ Requires `svg3dx-ffi-wasm@0.2.0`.
 - Positioning points are not drawn while browsing
 - The 2D overlay skips both `urn:s3dx:draft:0.1` and `urn:s3dx:draft:0.2`, so 3D elements are not meshed as SVG
 
+[0.2.27]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.26...v0.2.27
 [0.2.26]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.25...v0.2.26
 [0.2.25]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.24...v0.2.25
 [0.2.24]: https://github.com/xiaohunqupo/svg3dx-viewer/compare/v0.2.23...v0.2.24
